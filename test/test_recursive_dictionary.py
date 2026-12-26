@@ -277,6 +277,9 @@ struct DictionaryDefinitionActivity {
   int measureSpan(int, const char*, size_t, EpdFontFamily::Style = EpdFontFamily::REGULAR) const;
   void showMessage(StrId);
   void refreshSavedState() {}
+  std::string lastSavedSelection;
+  void saveSelectedDefinition(const std::string& text) { lastSavedSelection = text; }
+  bool handleSaveButtonLongPress(int, int) { return false; }
   bool probeAllDictionaries(const char*, std::vector<DictHit>&, Dictionary::LookupResult&);
   void navigateDefinition(bool);
   bool restoreCurrentDefinition(bool);
@@ -365,6 +368,16 @@ int main() {
   view.callback(ActivityResult{std::move(selected)});
   assert(view.lookup->depth == 16 && view.lookup->pendingWord.empty() && dictionary.reads == reads);
   assert(view.message == StrId::STR_DICT_HISTORY_FULL);
+  // SaveDefinition saves the highlighted snippet without starting a nested lookup even at max depth.
+  view.startSelection();
+  ClippingResult saveClip;
+  saveClip.action = ClippingResult::Action::SaveDefinition;
+  saveClip.text = "2. To examine closely.";
+  view.child.reset();
+  view.lastSavedSelection.clear();
+  view.callback(ActivityResult{std::move(saveClip)});
+  assert(view.lastSavedSelection == "2. To examine closely.");
+  assert(view.lookup->depth == 16 && view.lookup->pendingWord.empty() && dictionary.reads == reads);
   for (int i = 0; i < 16; ++i) view.navigateDefinition(true);
   assert(view.lookup->depth == 0 && view.content.text == dictionary.entries.at(10) && view.content.currentPage == 1);
   // Going back replays the synonym query.

@@ -18,13 +18,13 @@ Not supported: dictionaries with 64-bit index offsets (`idxoffsetbits=64` in the
 > [!NOTE]  
 > If you use .dict.dz and Crosspoint failed to load your dictionary with error message "Not enough memory", try unzipping it.
 
-## Setting Up a Dictionary
+## Setting Up Dictionaries
 
-1. Copy your dictionary folder(s) to `/dictionaries/` on the SD card — one dictionary per folder, e.g. `/dictionaries/webster/webster.idx` + `webster.dict.dz`. A hidden `/.dictionaries/` folder (dot-prefixed) works the same way, for keeping it out of the file browser.
-2. Open **Settings → Reader → Dictionary** on the device.
-3. Select a dictionary from the list, or **None** to disable lookups.
+1. Copy one or more dictionary folders to `/dictionaries/` on the SD card — one dictionary per folder, e.g. `/dictionaries/webster/webster.idx` + `webster.dict.dz`. Optional language subfolders such as `/dictionaries/fr/larousse/` are also discovered, and a hidden `/.dictionaries/` root works the same way for keeping folders out of the file browser.
+2. Lookups search all **enabled** local dictionaries in your chosen priority order without visiting Settings first. Open **Settings → Reader → Dictionaries** (or the **Dictionaries** card on the Web Settings page) to toggle individual dictionaries on/off (tap / short **Confirm**) and reorder them (long-press / hold **Confirm** for **Move Up**, **Move Down**, or **Move to Top**). Settings are saved to `/.crosspoint/dictionaries.json`; newly copied dictionaries are appended enabled by default. Enabled dictionaries inside a `<lang>/` subfolder matching the book's language are prioritized first in their relative configured order.
+3. Each dictionary displays its `.ifo` `bookname=` title when present, falling back to its folder name.
 
-The Dictionary setting only appears when at least one usable dictionary folder exists. Folders containing more than one dictionary (multiple `.idx` stems) are skipped as ambiguous.
+The **Dictionaries** setting appears whenever at least one usable dictionary folder exists. Folders containing more than one dictionary (multiple `.idx` stems) are skipped as ambiguous.
 
 ## Looking Up Words and Phrases
 
@@ -54,8 +54,24 @@ On the very first lookup with a dictionary (and again whenever the `.idx` or `.s
 1. **Direct match** — the word or phrase is searched case-insensitively in the dictionary index. Leading and trailing punctuation and whitespace are stripped automatically. Hebrew niqqud and cantillation marks are removed from the search term so pointed text can match unpointed headwords. Basic Arabic vowel marks (U+064B–U+0650, U+0652) and superscript alef (U+0670) are also removed; shaddah, hamza, and maddah remain significant. Multi-word phrases match dictionary entries containing spaces (such as idioms, phrasal verbs, or compound terms). An index may list the same headword more than once (one entry per part of speech, for example); every entry it lists is shown, each labelled with its headword.
 2. **Synonyms** — on a miss, if the dictionary ships a `.syn` file, alternate spellings and irregular forms recorded there are resolved to their headword (e.g. `oxen` → `ox`, `colour` → `color`). All the headwords a synonym points at are shown. This step is skipped if the `.sidx` sidecar could not be built (e.g. transient low memory during indexing); the dictionary otherwise stays usable, and the build is retried the next time it is opened.
 3. **Lowercase** — the index match ignores case for A–Z only. A word with capitals from the Latin-1, Latin Extended-A, Latin Extended Additional (which holds the accented Vietnamese letters, plus `Ơ` and `Ư`), Greek (U+0386–U+03AB) or Cyrillic (U+0400–U+042F) ranges, e.g. `Über`, `Việt` or `Привет` at the start of a sentence, is retried in lowercase, in the index and then in the synonyms. Capitals outside these ranges are not converted. A Greek word in all capitals keeps a regular sigma at its end (`ΟΔΟΣ` becomes `οδοσ`, not `οδος`), so it may not match.
-4. **Stemming** — still no match: common English word forms are retried automatically: possessives and plurals (`dogs` → `dog`, `stories` → `story`) and verb endings (`walked` → `walk`, `running` → `run`, `making` → `make`).
-5. **Not found** — a short popup appears. Touchscreen devices return to reading; buttons-only devices return to word selection.
+4. **Inflection & stemming** — still no match: rule-based lemmatization retries common inflected forms for English, French, German, Spanish, Italian, Portuguese, Russian, and Korean. Cyrillic and Hangul scripts are detected automatically even in untagged books; Latin-script languages use the book's language metadata or `<lang>/` folder prefix, falling back to English rules.
+5. **Multi-dictionary probing** — the reader probes all enabled dictionaries' indexes without decompressing their data files, skips dictionaries that do not have the word, and loads only the active dictionary's definition into memory.
+6. **Not found** — a short popup appears when no enabled local dictionary contains the word. Touchscreen devices return to reading; buttons-only devices return to word selection.
+
+## Saving Words for Anki
+
+While reading a definition, press **Confirm** (buttons-only) or tap **+ Save** in the dictionary bar (touchscreen) to save the current word and active dictionary definition to your curated Anki word list:
+
+- **Pick one specific sense (touchscreen):** long-press **+ Save** (or **Saved**) to open the **Pick Definition** list of parsed senses (for example, noun vs. verb or individual numbered meanings). Tap any single sense to save it immediately, or tap **Save Full Entry** for the complete entry. Picking a sense when that dictionary is already saved replaces its stored text with the chosen sense.
+- **Save an exact highlighted excerpt (touchscreen & buttons):** long-press on the definition text (or hold **Confirm** on buttons-only devices) to highlight any range of words, then choose **Save** (instead of **Look Up**) to save that exact passage as the definition.
+- **Multiple definitions for the same word:** switch to another dictionary and press **Confirm** / **+ Save** again to append that dictionary's definition to the same card.
+- **Instant undo:** pressing **Confirm** / tapping **Saved** again on an already-saved dictionary removes that definition (and drops the card if it was the last definition).
+- **Context sentence:** lookups started from a book page automatically capture the surrounding sentence, with the target word bolded in the exported card.
+- **On-device review & deletion:** open **Saved Words** from the **Home** screen or the **Reader Menu** to browse saved words, read full entries, or hold **Confirm** / long-press a row to delete a card.
+- **Direct SD card export:** `/anki/vocabulary.csv` stays updated automatically for SD card removal, USB Drive, WebDAV, and the Web File Manager. Choose **Basic (Zero Setup)** (2-field `Front`/`Back` plus `GUID`, `Tags`, and auto-created `CrossPoint` deck — imports directly into Anki Desktop, AnkiDroid, and AnkiMobile) or **Structured (Custom)** (10 columns: `GUID`, `Word`, `Headword`, `Sentence`, `Definition`, `Book`, `Author`, `Dictionary`, `Tags`, `Deck`) under **Settings → Reader → Anki CSV Format** *(shown when at least one dictionary is installed or at least one word is saved)*.
+- **Wi-Fi Web UI export:** open **File Manager** in the CrossPoint web interface — once at least one word is saved, the **Anki Vocabulary** card shows saved/new counts, lets you switch between **Basic** and **Structured**, and lets you click **Download New (.csv)** (incremental since your last export) or **Download All (.csv)**.
+
+The canonical structured store lives in `/.crosspoint/anki_vocab.jsonl`, separate from the automatic lookup history in `/vocabulary.jsonl`.
 
 ## Vocabulary History
 
@@ -77,18 +93,21 @@ Inline entries with only empty or binary fields are skipped. If all matching ent
 
 Definitions are drawn in your reading font. Dictionaries may use IPA symbols (e.g. `ˈ ː ɹ ɪ ʊ`…) as pronunciation guide, which built-in reader fonts do not include, so they are shown as `�`. To see them, install an [SD card font](./sd-card-fonts.md) that covers IPA and select it as the reading font.
 
-- **Left/Right** or side **Up/Down** — previous / next page
-- **Confirm** — select words or a phrase inside the definition, then choose **Look Up**
-- **Long press on text** — select the touched word on touchscreen devices when touch reader controls are enabled
+- **Left/Right** or side **Up/Down** (short press) — previous / next page; at the start or end of a definition, rolls seamlessly into the previous or next matching dictionary
+- **Hold Left/Right** or side **Up/Down** (≥ 0.5 s) — jump directly to the previous / next matching dictionary, skipping remaining pages
+- **Touchscreen dictionary bar & swipes** — tapping **`<`** / **`>`** next to `1/N - DictName` (and **+ Save** / **Saved**) always works; body swipes (left/right to jump dictionaries, up/down to scroll pages) and page-zone taps follow **Touch controls while reading** and your tap/swipe gesture settings
+- **Confirm** (short press) or tap **+ Save / Saved** — save or remove the current dictionary's full definition in your Anki word list
+- **Long press + Save / Saved** (touchscreen) — open the **Pick Definition** list to save one specific sense immediately
+- **Hold Confirm** (≥ 0.5 s) or **long press on definition text** (touchscreen, when touch reader controls are enabled) — select words inside the definition to **Look Up** or **Save** the highlighted passage to Anki
 - **Back during selection** — cancel selection
-- **Back while reading a definition** — return to the previous definition. At the first definition, touchscreen devices return to reading; buttons-only devices return to book word selection
+- **Back while reading a definition** — return to the previous definition (restoring its dictionary and page). At the first definition, touchscreen devices return to reading; buttons-only devices return to book word selection
 - **Long Back while reading a definition** — hold **Back** for at least one second, then release to close all definitions and return directly to reading
 - **Long press the header Back arrow** — close all definitions and return directly to reading on touchscreen devices, even when touch reader controls are disabled
 
 During definition word selection, press **Back** to cancel selection first, then hold **Back** or long-press the header Back arrow to leave the lookup chain.
 
-Nested lookups use the same dictionary. Both formatted and plain-text definitions support selection.
-Returning to a previous definition restores its page and remembers its selection for the next press of **Confirm**.
+Nested lookups probe across the same enabled local dictionaries. Both formatted and plain-text definitions support selection.
+Returning to a previous definition restores its dictionary, page, and selection for the next nested lookup.
 
 The reader keeps up to 16 previous definitions. At this limit, another lookup shows a brief message and leaves the current definition open.
 A failed lookup reloads the current definition and keeps its page and selection.

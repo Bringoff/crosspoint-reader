@@ -133,6 +133,9 @@ class DictionaryDefinitionActivity final : public Activity {
   void saveDefinitionTextLocked(std::string_view text, AnkiVocabStore::SaveMode mode);
   void saveFullDefinitionLocked(AnkiVocabStore::SaveMode mode);
   void toggleSaveCurrentDefinition();
+  void saveSelectedDefinition(const std::string& text);
+  void openSensePicker();
+  bool handleSaveButtonLongPress(int x, int y);
   bool probeAllDictionaries(const char* word, std::vector<DictHit>& outHits, Dictionary::LookupResult& firstError);
   bool restoreCurrentDefinition(bool styled);
   void showMessage(StrId message);

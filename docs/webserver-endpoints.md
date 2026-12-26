@@ -244,7 +244,7 @@ Unknown keys are ignored. A plugin that needs one or two settings should use it
 instead of reading the whole list.
 
 ```bash
-curl 'http://crosspoint.local/api/settings?keys=koServerUrl,dictionaryName'
+curl 'http://crosspoint.local/api/settings?keys=koServerUrl,ankiCsvFormat'
 ```
 
 Example item:
@@ -268,8 +268,8 @@ on an X4, are left out of both the list and `POST /api/settings`.
 `value` is always an index into `options`, never the option's text. The
 `fontSize` options depend on the selected family. A `.cpfont` family installed
 at 10/12/14 pt offers those three sizes. TTF/OTF/TTC families offer the
-standard 12/14/16/18 pt sizes. The `fontFamily` and `dictionaryName` options
-also depend on the SD card contents.
+standard 12/14/16/18 pt sizes. The `fontFamily` options also depend on the SD
+card contents.
 
 Types:
 
@@ -297,6 +297,74 @@ Successful response:
 
 ```text
 Applied 2 setting(s)
+```
+
+## Anki Vocabulary API
+
+### `GET /api/anki/status`
+
+Returns saved vocabulary counts and the active default export format.
+
+```bash
+curl http://crosspoint.local/api/anki/status
+```
+
+Response:
+
+```json
+{
+  "total": 12,
+  "newCount": 4,
+  "format": "basic"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `total` | number | Total saved word cards in `/.crosspoint/anki_vocab.jsonl` |
+| `newCount` | number | Cards created or updated since the last marked export |
+| `format` | string | Active `ankiCsvFormat` setting: `"basic"` or `"structured"` |
+
+### `GET /api/anki/export`
+
+Streams an Anki-ready UTF-8 CSV (`text/csv; charset=utf-8`) directly from the
+canonical store without buffering the full file in RAM.
+
+```bash
+curl -OJ "http://crosspoint.local/api/anki/export?format=basic&scope=new"
+```
+
+Query parameters:
+
+| Parameter | Required | Default | Description |
+|-----------|----------|---------|-------------|
+| `format` | No | Device setting | `"basic"` (2-field `Front`/`Back` + `GUID`/`Tags`/`Deck`) or `"structured"` (10 columns starting with `GUID`) |
+| `scope` | No | `"all"` | `"new"` exports only cards added or modified after the last watermark; any other value exports all cards |
+| `mark` | No | `"1"` | `"0"` leaves the incremental export watermark unchanged; otherwise the watermark advances after the response finishes streaming |
+
+## Dictionaries API
+
+### `GET /api/dictionaries`
+
+Returns installed StarDict dictionaries in configured lookup order with their
+`.ifo` display names and enabled flags.
+
+```json
+[
+  {"name":"oxford-learners","displayName":"Oxford Advanced Learner's Dictionary","enabled":true},
+  {"name":"webster-1913","displayName":"Webster's Revised Unabridged Dictionary (1913)","enabled":false}
+]
+```
+
+### `POST /api/dictionaries`
+
+Saves dictionary priority order and enable/disable state to `/.crosspoint/dictionaries.json`.
+
+```bash
+curl -X POST \
+  -H "Content-Type: application/json" \
+  -d '[{"name":"oxford-learners","enabled":true},{"name":"longman","enabled":true},{"name":"webster-1913","enabled":false}]' \
+  http://crosspoint.local/api/dictionaries
 ```
 
 ## Font Management API

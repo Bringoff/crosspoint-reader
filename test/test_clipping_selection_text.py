@@ -245,7 +245,7 @@ void Page::render(Renderer& renderer, int font, int x, int y) const {
     if (line->getTag() == TAG_PageLine) line->block.render(renderer, font, x + line->xPos, y + line->yPos);
 }
 struct HalDisplay { static constexpr int FAST_REFRESH = 0; };
-enum { STR_BACK, STR_SELECT, STR_LOOKUP, STR_DONE, STR_DIR_LEFT, STR_DIR_RIGHT };
+enum { STR_BACK, STR_SELECT, STR_LOOKUP, STR_SAVE_TO_ANKI, STR_DONE, STR_DIR_LEFT, STR_DIR_RIGHT };
 #define tr(x) x
 struct Theme {
   static Theme& getInstance() { static Theme theme; return theme; }
@@ -255,6 +255,8 @@ struct Theme {
   void drawButtonHints(Renderer&, int, int confirm, int, int) { ++hints; confirmLabel = confirm; }
   void drawSelectionHandle(const Renderer&, Rect, bool) const {}
   void drawSelectionActions(const Renderer&, Rect, int = 3, int = 0) const {}
+  template <typename T>
+  void drawSelectionActions(const Renderer&, Rect, const T*, int) const {}
 } GUI;
 using UITheme = Theme;
 struct Input {
@@ -407,7 +409,7 @@ int main() {
     pick.pages[0]->renderCalls = GUI.hints = pick.renderer.displays = 0;
     assert(pick.renderIncremental());
     assert(pick.pages[0]->renderCalls == 0 && GUI.hints == 1 && pick.renderer.displays == 1);
-    assert(GUI.confirmLabel == (pick.isLookup() ? STR_LOOKUP : STR_DONE));
+    assert(GUI.confirmLabel == (pick.mode == ClipSelectionActivity::Mode::Lookup ? STR_LOOKUP : STR_DONE));
     assert(pick.renderer.ink == before);
     for (int next : {2,3,2,1,0,3}) {
       pick.selected = next;

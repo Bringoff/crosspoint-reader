@@ -110,7 +110,7 @@ Upon turning the device on for the first time, you will be placed on the **[Home
 
 ### 3.1 Home Screen
 
-The Home screen is the main entry point to the firmware. From here you can navigate to **[Reading Mode](#4-reading-mode)** with the most recently read book, **[Browse Files](#33-browse-files-screen)**, the **[Library](#34-library-screen)**, **[File Transfer](#35-file-transfer-screen)**, or **[Settings](#36-settings)**.
+The Home screen is the main entry point to the firmware. From here you can navigate to **[Reading Mode](#4-reading-mode)** with the most recently read book, **[Browse Files](#33-browse-files-screen)**, the **[Library](#34-library-screen)**, **Saved Words** *(shown when at least one dictionary is installed or a word is saved)*, **[File Transfer](#35-file-transfer-screen)**, or **[Settings](#36-settings)**.
 
 When saved reading progress is available, Lyra shows the percentage and a progress bar below the book title and author.
 
@@ -306,7 +306,8 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "ON" - Vertical space will be added between paragraphs in Reading Mode
   - "OFF" - Paragraphs will not have vertical space added, but will have first-line indentation
 
-- **Dictionary**: Select the StarDict dictionary used for word lookups while reading, or "None" to disable lookups. *(Only shown when at least one dictionary folder exists under `/dictionaries/` on the SD card — see [docs/dictionary.md](docs/dictionary.md) for setup and usage.)*
+- **Dictionaries**: Manage installed StarDict dictionaries under `/dictionaries/` or `/.dictionaries/` — tap (or press **Confirm**) to enable/disable individual dictionaries, and long-press (or hold **Confirm**) to move a dictionary up, down, or to the top of the lookup order (see [docs/dictionary.md](docs/dictionary.md)). *(Only shown when at least one dictionary is installed.)*
+- **Anki CSV Format**: Choose the layout written to `/anki/vocabulary.csv` — **Basic (Zero Setup)** (ready to import directly into Anki Desktop, AnkiDroid, and AnkiMobile) or **Structured (Custom)** (separate columns for custom Anki note types). *(Only shown when at least one dictionary is installed or at least one word is saved.)*
 
 - **Text Anti-Aliasing**: Whether to show smooth grey edges (anti-aliasing) on text in reading mode. Note this slows down page turns slightly.
 
@@ -698,9 +699,9 @@ If the device sleeps or you close the book after following a link, the book reop
 
 ### Dictionary Lookup
 
-Words on the current page can be looked up in an offline StarDict dictionary stored on the SD card. Copy a dictionary to the `/dictionaries/` folder, select it in **Settings → Reader → Dictionary**, then start a lookup by choosing **Look Up** in the **[Reader Menu](#5-reader-menu)** (or by holding **Confirm**, if the **Menu long press** setting in **[Controls Settings](#363-controls)** is set to "Dictionary"). Use **Left/Right** to highlight a word and press **Confirm** to show its definition.
+Words on the current page can be looked up across all offline StarDict dictionaries stored under `/dictionaries/` (or `/.dictionaries/`) on the SD card. Start a lookup by choosing **Look Up** in the **[Reader Menu](#5-reader-menu)**, long-pressing a word on touchscreen devices, or holding **Confirm** when **Menu long press** is set to "Dictionary". While viewing a definition, press **Left/Right** or side **Up/Down** buttons (or tap `<` / `>` or swipe left/right on touchscreens) to step across pages and switch between matching dictionaries, and press **Confirm** (or tap **+ Save**) to add the active definition to your Anki word list. On touchscreens, long-press **+ Save** to pick and save a single sense from a multi-sense entry, or highlight text inside a definition (long-press body / hold **Confirm**) and choose **Save** to store that exact excerpt. Browse or delete saved cards under **Saved Words** on Home or in the Reader Menu, and export them via `/anki/vocabulary.csv` or the Wi-Fi **File Manager** web page.
 
-See [docs/dictionary.md](docs/dictionary.md) for supported formats, setup, and where to find dictionaries.
+See [docs/dictionary.md](docs/dictionary.md) for supported formats, multi-language inflection, Anki export formats, and where to find dictionaries.
 
 ### System Navigation
 
@@ -731,7 +732,8 @@ Available options include:
 
 - **Select Chapter** – Open the table of contents to jump to a specific chapter (see [Chapter Selection](#51-chapter-selection) below).
 - **Links and Footnotes** – Select an internal link on the current page. This option appears when the page contains links.
-- **Look Up** – Select a word on the current page and show its dictionary definition (see [docs/dictionary.md](docs/dictionary.md)). Requires a dictionary to be selected in **Settings → Reader → Dictionary**.
+- **Look Up** – Select a word on the current page and search across all enabled StarDict dictionaries (see [docs/dictionary.md](docs/dictionary.md)). *(Shown when at least one dictionary is enabled.)*
+- **Saved Words** – Browse, read, or delete words saved to your Anki vocabulary list. *(Shown when at least one dictionary is enabled or at least one word is saved.)*
 - **Bluetooth Page Turner** – Toggle Bluetooth for the saved remote. This entry appears after pairing a remote in **Settings → Connectivity → Bluetooth Page Turner** and disappears if that selected remote is forgotten.
 - **Create Clipping** – Select a range of text on the current page and save it as a highlighted clipping.
 - **View Clippings** – Open this book's saved clippings *(shown after the first clipping is saved)*.

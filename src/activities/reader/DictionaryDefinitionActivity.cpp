@@ -20,11 +20,13 @@
 #include <utility>
 
 #include "CrossPointSettings.h"
+#include "DefinitionSensePickerActivity.h"
 #include "HapticFeedback.h"
 #include "ReaderUtils.h"
 #include "components/HeaderBackTapTarget.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/DefinitionSenses.h"
 #include "util/DictHtmlPages.h"
 #include "util/HtmlToPlainText.h"
 #include "util/TaskWatchdog.h"
@@ -560,6 +562,80 @@ void DictionaryDefinitionActivity::toggleSaveCurrentDefinition() {
   saveFullDefinitionLocked(AnkiVocabStore::SaveMode::Toggle);
 }
 
+void DictionaryDefinitionActivity::saveSelectedDefinition(const std::string& text) {
+  // Called from startSelection's callback, which already holds RenderLock.
+  saveDefinitionTextLocked(text, AnkiVocabStore::SaveMode::ReplaceOrAdd);
+}
+
+void DictionaryDefinitionActivity::openSensePicker() {
+  if (!lookup) return;
+  RenderLock lock;
+  // Release SD font glyph caches first so sense splitting and the picker have
+  // clean contiguous heap headroom on ESP32-C3 (380 KB, no PSRAM).
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+  const auto heap = HalMemory::getDefaultHeap();
+  if (heap.freeBytes < HEAP_HEADROOM + 24 * 1024 || heap.largestBlockBytes < 6144) {
+    showMessage(StrId::STR_DICT_LOW_MEMORY);
+    return;
+  }
+
+  std::string extracted;
+  std::string_view defView;
+  if (!content.text.empty()) {
+    defView = content.text;
+  } else if (!content.pages.empty()) {
+    constexpr size_t SENSE_EXTRACT_MAX_BYTES = 8 * 1024;
+    const size_t extractBudget =
+        std::min<size_t>(SENSE_EXTRACT_MAX_BYTES, heap.largestBlockBytes > 4096 ? heap.largestBlockBytes / 2 : 2048);
+    extracted = extractDictionaryPagesPlainText(content.pages, extractBudget);
+    defView = extracted;
+  }
+  if (defView.empty()) {
+    showMessage(StrId::STR_WORD_SAVE_FAILED);
+    return;
+  }
+
+  std::vector<DefinitionSense> senses;
+  DefinitionSenses::split(defView, senses, DICTIONARY_PLAIN_HEADWORD_MARKER);
+  if (senses.size() <= 1) {
+    saveDefinitionTextLocked(defView, AnkiVocabStore::SaveMode::ReplaceOrAdd);
+    return;
+  }
+  // Free temporary HTML extraction text before allocating the child activity.
+  std::string{}.swap(extracted);
+
+  auto picker =
+      makeUniqueNoThrow<DefinitionSensePickerActivity>(renderer, mappedInput, content.headword, std::move(senses));
+  if (!picker) {
+    LOG_ERR("DICT", "OOM: sense picker (%u bytes)", static_cast<unsigned>(sizeof(DefinitionSensePickerActivity)));
+    showMessage(StrId::STR_DICT_LOW_MEMORY);
+    return;
+  }
+
+  startActivityForResult(std::move(picker), [this](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    RenderLock callbackLock;
+    const auto& picked = std::get<DefinitionSenseResult>(result.data);
+    if (picked.text.empty()) {
+      saveFullDefinitionLocked(AnkiVocabStore::SaveMode::ReplaceOrAdd);
+    } else {
+      saveDefinitionTextLocked(picked.text, AnkiVocabStore::SaveMode::ReplaceOrAdd);
+    }
+  });
+}
+
+bool DictionaryDefinitionActivity::handleSaveButtonLongPress(const int x, const int y) {
+  TouchRect saveRect;
+  {
+    RenderLock lock;
+    saveRect = saveButtonRect;
+  }
+  if (!saveRect.contains(x, y)) return false;
+  haptic_feedback::touchAction();
+  openSensePicker();
+  return true;
+}
+
 void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   {
     RenderLock lock;
@@ -783,6 +859,10 @@ void DictionaryDefinitionActivity::startSelection(const int x, const int y) {
     content.currentPage = content.selectionPage + selected.endPageOffset;
     content.selection = {selected.startPageOffset, selected.endPageOffset, selected.startWordIndex,
                          selected.endWordIndex, true};
+    if (selected.action == ClippingResult::Action::SaveDefinition) {
+      saveSelectedDefinition(selected.text);
+      return;
+    }
     if (lookup->depth == lookup->history.size()) {
       showMessage(StrId::STR_DICT_HISTORY_FULL);
       return;
@@ -855,6 +935,9 @@ void DictionaryDefinitionActivity::loop() {
       navigateDefinition(true);
     else
       finish();
+    return;
+  }
+  if (longPress && handleSaveButtonLongPress(sx, sy)) {
     return;
   }
   if (longPress && SETTINGS.touchReaderControls) {

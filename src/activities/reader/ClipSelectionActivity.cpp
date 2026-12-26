@@ -541,7 +541,11 @@ void ClipSelectionActivity::loop() {
     if (rangeStart >= 0) {
       const int action = actionAt(touchX, touchY);
       if (action >= 0) {
-        confirmSelection(SELECTION_ACTIONS[firstAction() + action]);
+        if (mode == Mode::DefinitionLookup) {
+          confirmSelection(action == 0 ? ClippingResult::Action::Lookup : ClippingResult::Action::SaveDefinition);
+        } else {
+          confirmSelection(SELECTION_ACTIONS[firstAction() + action]);
+        }
         return;
       }
       const int first = std::min(rangeStart, selected);
@@ -673,6 +677,14 @@ bool ClipSelectionActivity::handleButtons(const uint8_t buttons) {
   }
 
   if (buttons & Input::INPUT_CONFIRM) {
+    if (mode == Mode::DefinitionLookup && rangeStart >= 0) {
+      static constexpr StrId OPTIONS[] = {StrId::STR_LOOKUP, StrId::STR_SAVE_TO_ANKI};
+      actionPopup.show(StrId::STR_SELECT, OPTIONS, 2, 0, [this](const int index) {
+        confirmSelection(index == 1 ? ClippingResult::Action::SaveDefinition : ClippingResult::Action::Lookup);
+      });
+      requestUpdate();
+      return true;
+    }
     confirmSelection(isLookup() ? ClippingResult::Action::Lookup : ClippingResult::Action::Clip);
     return true;
   }
@@ -739,8 +751,10 @@ Rect ClipSelectionActivity::actionRect() const {
   safe.height = bottomEdge - safe.y;
   const int font = uiScaleSpec().smallFontId;
   const int labelWidth =
-      std::max({renderer.getTextWidth(font, tr(STR_LOOKUP)), renderer.getTextWidth(font, tr(STR_CLIP)),
-                renderer.getTextWidth(font, tr(STR_BOOKMARK_OPTION))});
+      mode == Mode::DefinitionLookup
+          ? std::max(renderer.getTextWidth(font, tr(STR_LOOKUP)), renderer.getTextWidth(font, tr(STR_SAVE_TO_ANKI)))
+          : std::max({renderer.getTextWidth(font, tr(STR_LOOKUP)), renderer.getTextWidth(font, tr(STR_CLIP)),
+                      renderer.getTextWidth(font, tr(STR_BOOKMARK_OPTION))});
   const int padding = metrics.menuSpacing;
   const int count = actionCount();
   const int width = std::min(safe.width, count * (labelWidth + padding * 2) + padding * (count + 1));
@@ -844,8 +858,8 @@ bool ClipSelectionActivity::renderIncremental() {
     renderer.setClipRect(clip[0], clip[1], clip[2], clip[3]);
   }
   const auto labels = mappedInput.mapLabels(
-      tr(STR_BACK), rangeStart < 0 ? tr(STR_SELECT) : (isLookup() ? tr(STR_LOOKUP) : tr(STR_DONE)), tr(STR_DIR_LEFT),
-      tr(STR_DIR_RIGHT));
+      tr(STR_BACK), rangeStart < 0 ? tr(STR_SELECT) : (mode == Mode::Lookup ? tr(STR_LOOKUP) : tr(STR_DONE)),
+      tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
   lastRenderedSelected = selected;
@@ -872,7 +886,14 @@ void ClipSelectionActivity::drawSelection() const {
       GUI.drawSelectionHandle(renderer, handleRect(first, true), !words[first].isRtl);
     if (words[last].pageOffset == currentPageOffset)
       GUI.drawSelectionHandle(renderer, handleRect(last, false), words[last].isRtl);
-    if (!touchDragSelecting) GUI.drawSelectionActions(renderer, actionRect(), actionCount(), firstAction());
+    if (!touchDragSelecting) {
+      if (mode == Mode::DefinitionLookup) {
+        const std::array labels = {tr(STR_LOOKUP), tr(STR_SAVE_TO_ANKI)};
+        GUI.drawSelectionActions(renderer, actionRect(), labels.data(), static_cast<int>(labels.size()));
+      } else {
+        GUI.drawSelectionActions(renderer, actionRect(), actionCount(), firstAction());
+      }
+    }
   } else {
     const WordBox& cursor = words[selected];
     renderer.drawRect(cursor.x + offsetX, cursor.y + offset, cursor.width, cursor.height, true);
@@ -904,8 +925,8 @@ void ClipSelectionActivity::render(RenderLock&&) {
   renderer.setClipRect(clip[0], clip[1], clip[2], clip[3]);
 
   const auto labels = mappedInput.mapLabels(
-      tr(STR_BACK), rangeStart < 0 ? tr(STR_SELECT) : (isLookup() ? tr(STR_LOOKUP) : tr(STR_DONE)), tr(STR_DIR_LEFT),
-      tr(STR_DIR_RIGHT));
+      tr(STR_BACK), rangeStart < 0 ? tr(STR_SELECT) : (mode == Mode::Lookup ? tr(STR_LOOKUP) : tr(STR_DONE)),
+      tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer();
 

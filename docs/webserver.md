@@ -98,6 +98,9 @@ The File Manager page can:
 - Move files into existing folders
 - Delete one or more selected files or empty folders, hidden ones included
   (shown when **Show Hidden Files** is on)
+- Export saved Anki vocabulary as UTF-8 CSV from the **Anki Vocabulary** card
+  (shown once at least one word is saved), with saved/new counts, a **Basic** /
+  **Structured** format selector, **Download New (.csv)**, and **Download All (.csv)**
 
 Uploads do not replace a file that has the same name: the upload fails with
 "File already exists". API clients can replace a file with
@@ -112,6 +115,7 @@ cards for:
 
 - Saved Wi-Fi networks
 - OPDS servers, with the download folder and filename format below the server list
+- Installed StarDict dictionaries (when present), to enable/disable individual dictionaries and reorder lookup priority
 
 Brightness and the frontlight switch appear in a Frontlight card only on
 boards that have a frontlight.
