@@ -244,10 +244,16 @@ class BaseTheme {
   static void drawHintLabel(const GfxRenderer& renderer, int fontId, const char* label, int x, int boxWidth, int boxTop,
                             int boxHeight);
   virtual void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const;
-  // Menu row height as DRAWN by drawButtonMenu. HomeActivity builds its touch
-  // grid from this, so hit bands always match the visuals (RoundedRaff derives
-  // its row height from the font, not the metrics table).
+  // Menu row geometry as DRAWN by drawButtonMenu. HomeActivity builds its touch
+  // grid from this, so hit bands always match the visuals (including when a
+  // 6-item Home menu compacts to fit above the button hints).
+  struct MenuRowLayout {
+    int firstRowY;
+    int rowHeight;
+    int rowStep;
+  };
   virtual int getMenuRowHeight(const GfxRenderer& renderer) const;
+  virtual MenuRowLayout getMenuRowLayout(const GfxRenderer& renderer, Rect rect, int buttonCount) const;
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and an RTC is present. On touch boards a
   // tappable back button leads the band (see HeaderBackTapTarget); root

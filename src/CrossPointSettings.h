@@ -132,6 +132,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     PARAGRAPH_ALIGNMENT_COUNT
   };
 
+  // Anki CSV export layout for /anki/vocabulary.csv
+  enum ANKI_CSV_FORMAT { ANKI_CSV_BASIC = 0, ANKI_CSV_STRUCTURED = 1, ANKI_CSV_FORMAT_COUNT };
+
   // Auto-sleep timeout options (in minutes)
   enum SLEEP_TIMEOUT {
     SLEEP_1_MIN = 0,
@@ -373,6 +376,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   char dictionaryName[128] = "";
   // Save successful dictionary lookups to vocabulary history (default off).
   uint8_t vocabularyHistoryEnabled = 0;
+  // Format for /anki/vocabulary.csv (0 = Basic 2-field, 1 = Structured multi-column).
+  uint8_t ankiCsvFormat = ANKI_CSV_BASIC;
   // Master switch for all SD-card plugin discovery/execution. New installs keep
   // this disabled; settings migration enables it when pre-existing plugin files
   // are found so a firmware update never silently disables an existing setup.

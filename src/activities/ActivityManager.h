@@ -12,14 +12,13 @@
 
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#include "components/HomeMenuItem.h"
 #include "settings/SettingsSection.h"
 #include "util/EdgeLightSlide.h"
 #include "util/ScreenshotInfo.h"
 
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
-
-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
 
 /**
  * ActivityManager
@@ -97,6 +96,7 @@ class ActivityManager {
   void goToLibrary();
   void goToBrowser();
   void goToPlugins();
+  void goToSavedWords();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
   void goToSleep(bool fromTimeout = false);
   void goToBoot();

@@ -139,19 +139,24 @@ int RoundedRaffTheme::getMenuRowHeight(const GfxRenderer& renderer) const {
   return renderer.getLineHeight(kTitleFontId) + 20;  // 10px top + 10px bottom
 }
 
+BaseTheme::MenuRowLayout RoundedRaffTheme::getMenuRowLayout(const GfxRenderer& renderer, const Rect rect, int) const {
+  const int rowHeight = getMenuRowHeight(renderer);
+  return {rect.y, rowHeight, rowHeight + kSelectableRowGap};
+}
+
 void RoundedRaffTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                       const std::function<std::string(int index)>& buttonLabel,
                                       const std::function<UIIcon(int index)>& rowIcon) const {
   (void)rowIcon;
   const int sidePadding = RoundedRaffMetrics::values.contentSidePadding;
   const int rowX = rect.x + sidePadding;
-  const int rowHeight = getMenuRowHeight(renderer);  // shared with HomeActivity's touch grid
-  const int rowGap = kSelectableRowGap;
-  const int rowStep = rowHeight + rowGap;
+  const MenuRowLayout layout = getMenuRowLayout(renderer, rect, buttonCount);
+  const int rowHeight = layout.rowHeight;
+  const int rowStep = layout.rowStep;
   const int pageItems = std::max(1, rect.height / rowStep);
   const int safeSelectedIndex = std::max(0, selectedIndex);
   const int pageStartIndex = (safeSelectedIndex / pageItems) * pageItems;
-  const int menuTop = rect.y;
+  const int menuTop = layout.firstRowY;
   const int textLineHeight = renderer.getLineHeight(kTitleFontId);
   const int menuMaxWidth = std::max(0, rect.width - sidePadding * 2);
 

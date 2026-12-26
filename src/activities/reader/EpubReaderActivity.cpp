@@ -60,6 +60,7 @@
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
+#include "activities/vocabulary/SavedWordsActivity.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
@@ -69,6 +70,7 @@
 #include "util/ButtonNavigator.h"
 #include "util/DictionaryRegistry.h"
 #include "util/ScreenshotUtil.h"
+#include "vocabulary/AnkiVocabStore.h"
 
 namespace {
 // The X4 Pro and X4 Classic carry the X4's panel but sit outside isXteinkDevice()
@@ -393,26 +395,28 @@ void EpubReaderActivity::openReaderMenu() {
   const int bookProgressPercent = bookPercentFor(position);
   hasDictionaries = DictionaryRegistry::hasEnabledDictionary();
 
-  startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
-                             renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation,
-                             EpubReaderMenuActivity::MenuAvailability{.hasFootnotes = !currentPageFootnotes.empty(),
-                                                                      .hasBookmarks = !cachedBookmarks.empty(),
-                                                                      .hasClippings = CLIPPINGS.hasClippings(),
-                                                                      .hasDictionaries = hasDictionaries},
-                             selectedMenuAction),
-                         [this](const ActivityResult& result) {
-                           const auto& menu = std::get<MenuResult>(result.data);
+  startActivityForResult(
+      std::make_unique<EpubReaderMenuActivity>(
+          renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages, bookProgressPercent,
+          SETTINGS.orientation,
+          EpubReaderMenuActivity::MenuAvailability{.hasFootnotes = !currentPageFootnotes.empty(),
+                                                   .hasBookmarks = !cachedBookmarks.empty(),
+                                                   .hasClippings = CLIPPINGS.hasClippings(),
+                                                   .hasDictionaries = hasDictionaries,
+                                                   .hasSavedWords = AnkiVocabStore::hasAnySavedWords()},
+          selectedMenuAction),
+      [this](const ActivityResult& result) {
+        const auto& menu = std::get<MenuResult>(result.data);
 
-                           if (SETTINGS.orientation != menu.orientation) {
-                             applyOrientation(menu.orientation);
-                           }
+        if (SETTINGS.orientation != menu.orientation) {
+          applyOrientation(menu.orientation);
+        }
 
-                           toggleAutoPageTurn(menu.pageTurnOption);
-                           if (!result.isCancelled) {
-                             onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
-                           }
-                         });
+        toggleAutoPageTurn(menu.pageTurnOption);
+        if (!result.isCancelled) {
+          onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
+        }
+      });
 }
 
 // Runs on the render task, under its lock, right before every chapter build. The page turner's
@@ -689,6 +693,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       vocabulary.author = std::move(author);
       vocabulary.chapter = std::move(chapter);
       vocabulary.language = epub->getLanguage();
+      vocabulary.sentence = clipping.sentence;
       vocabulary.page = startPage + 1;
       vocabulary.spine = spineIndex;
       vocabulary.startOffset = clipping.startOffset;
@@ -1399,6 +1404,16 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     }
     case EpubReaderMenuActivity::MenuAction::DICTIONARY: {
       openDictionaryWordSelect();
+      break;
+    }
+    case EpubReaderMenuActivity::MenuAction::SAVED_WORDS: {
+      auto savedWords = makeUniqueNoThrow<SavedWordsActivity>(renderer, mappedInput);
+      if (!savedWords) {
+        LOG_ERR("ERS", "OOM: saved words activity");
+        requestUpdate();
+        break;
+      }
+      startActivityForResult(std::move(savedWords), [this](const ActivityResult&) { requestUpdate(); });
       break;
     }
     case EpubReaderMenuActivity::MenuAction::DISPLAY_QR: {
@@ -3492,7 +3507,8 @@ void EpubReaderActivity::buildMoreActions() {
   EpubReaderMenuActivity::buildMenuItems(moreItems, {.hasFootnotes = !currentPageFootnotes.empty(),
                                                      .hasBookmarks = !cachedBookmarks.empty(),
                                                      .hasClippings = CLIPPINGS.hasClippings(),
-                                                     .hasDictionaries = hasDictionaries});
+                                                     .hasDictionaries = hasDictionaries,
+                                                     .hasSavedWords = AnkiVocabStore::hasAnySavedWords()});
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),
                                  [](const auto& item) {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;

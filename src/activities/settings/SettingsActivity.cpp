@@ -42,6 +42,7 @@
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
 #include "util/PluginEvents.h"
+#include "vocabulary/AnkiVocabStore.h"
 
 namespace fui = freeink::ui;
 
@@ -114,11 +115,13 @@ void SettingsActivity::rebuildSettings() {
   // Rescan /dictionaries on every rebuild to pick up dictionaries copied to the
   // SD card since the last visit. Only the Reader section shows the row.
   bool hasDictionaries = false;
+  bool hasSavedWords = false;
   if (section == SettingsSection::Reader) {
     hasDictionaries = DictionaryRegistry::hasAnyDictionary();
+    hasSavedWords = AnkiVocabStore::hasAnySavedWords();
   }
 
-  auto all = getSettingsList(&sdFontSystem.registry(), hasDictionaries);
+  auto all = getSettingsList(&sdFontSystem.registry(), hasDictionaries, hasSavedWords);
 
   const auto include = [this](const SettingInfo& setting) {
     return sectionFor(setting) == section && showOnDevice(setting) &&
@@ -282,6 +285,10 @@ void SettingsActivity::activateIndex(const int index) {
 }
 
 void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr) {
+  if (valuePtr == &CrossPointSettings::ankiCsvFormat) {
+    AnkiVocabStore::syncSdCsvForSetting(SETTINGS.ankiCsvFormat);
+    return;
+  }
   // Theme changes take effect immediately, on this screen — reload the theme
   // and re-derive the app's tokens so the very next repaint is in the new look.
   if (valuePtr != &CrossPointSettings::uiTheme) {

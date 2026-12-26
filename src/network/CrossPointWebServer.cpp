@@ -69,6 +69,7 @@
 #include "util/PluginLocations.h"
 #include "util/TaskWatchdog.h"
 #include "util/UrlUtils.h"
+#include "vocabulary/AnkiVocabStore.h"
 
 static void sendStaticContent(WebServer* server, const char* data, size_t len, const char* etag,
                               const char* contentType);
@@ -300,6 +301,9 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
         {"/api/wifi", HTTP_GET, [](S& s) { s.handleGetWifiNetworks(); }, nullptr},
         {"/api/wifi", HTTP_POST, [](S& s) { s.handlePostWifiNetwork(); }, nullptr},
         {"/api/wifi/delete", HTTP_POST, [](S& s) { s.handleDeleteWifiNetwork(); }, nullptr},
+
+        {"/api/anki/status", HTTP_GET, [](S& s) { s.handleAnkiStatus(); }, nullptr},
+        {"/api/anki/export", HTTP_GET, [](S& s) { s.handleAnkiExport(); }, nullptr},
 
         {"/api/dictionaries", HTTP_GET, [](S& s) { s.handleGetDictionaries(); }, nullptr},
         {"/api/dictionaries", HTTP_POST, [](S& s) { s.handlePostDictionaries(); }, nullptr},
@@ -1508,87 +1512,91 @@ void CrossPointWebServer::handleGetSettings() const {
 
   // One entry at a time: building the whole list first can exhaust the heap
   // right after a plugin relay.
-  forEachSetting(&sdFontSystem.registry(), hasDictionaries, wants, [&](const SettingInfo& s) {
-    if (s.webHidden) return;
+  const bool hasSavedWords = AnkiVocabStore::hasAnySavedWords();
+  forEachSetting(
+      &sdFontSystem.registry(), hasDictionaries, wants,
+      [&](const SettingInfo& s) {
+        if (s.webHidden) return;
 
-    doc.clear();
-    doc["key"] = s.key;
-    doc["name"] = I18N.get(s.nameId);
-    // No category: persisted and readable by plugins, but not a row on the settings page.
-    if (s.category != StrId::STR_NONE_OPT) doc["category"] = I18N.get(s.category);
+        doc.clear();
+        doc["key"] = s.key;
+        doc["name"] = I18N.get(s.nameId);
+        // No category: persisted and readable by plugins, but not a row on the settings page.
+        if (s.category != StrId::STR_NONE_OPT) doc["category"] = I18N.get(s.category);
 
-    switch (s.type) {
-      case SettingType::TOGGLE: {
-        doc["type"] = "toggle";
-        if (s.valuePtr) {
-          doc["value"] = static_cast<int>(SETTINGS.*(s.valuePtr));
-        }
-        break;
-      }
-      case SettingType::ENUM: {
-        const auto labels = s.enumLabels();
-        const bool toggle = s.enumStringValues.empty() && labels.size() == 2 && labels[0] == StrId::STR_STATE_OFF &&
-                            labels[1] == StrId::STR_STATE_ON;
-        doc["type"] = toggle ? "toggle" : "enum";
-        if (s.valuePtr) {
-          doc["value"] = static_cast<int>(SETTINGS.*(s.valuePtr));
-        } else if (s.valueGetter) {
-          doc["value"] = static_cast<int>(s.valueGetter());
-        }
-        if (toggle) break;
-        JsonArray options = doc["options"].to<JsonArray>();
-        if (!s.enumStringValues.empty()) {
-          for (const auto& opt : s.enumStringValues) {
-            options.add(opt);
+        switch (s.type) {
+          case SettingType::TOGGLE: {
+            doc["type"] = "toggle";
+            if (s.valuePtr) {
+              doc["value"] = static_cast<int>(SETTINGS.*(s.valuePtr));
+            }
+            break;
           }
-        } else {
-          for (const auto& opt : s.enumLabels()) {
-            options.add(I18N.get(opt));
+          case SettingType::ENUM: {
+            const auto labels = s.enumLabels();
+            const bool toggle = s.enumStringValues.empty() && labels.size() == 2 && labels[0] == StrId::STR_STATE_OFF &&
+                                labels[1] == StrId::STR_STATE_ON;
+            doc["type"] = toggle ? "toggle" : "enum";
+            if (s.valuePtr) {
+              doc["value"] = static_cast<int>(SETTINGS.*(s.valuePtr));
+            } else if (s.valueGetter) {
+              doc["value"] = static_cast<int>(s.valueGetter());
+            }
+            if (toggle) break;
+            JsonArray options = doc["options"].to<JsonArray>();
+            if (!s.enumStringValues.empty()) {
+              for (const auto& opt : s.enumStringValues) {
+                options.add(opt);
+              }
+            } else {
+              for (const auto& opt : s.enumLabels()) {
+                options.add(I18N.get(opt));
+              }
+            }
+            break;
           }
+          case SettingType::VALUE: {
+            doc["type"] = "value";
+            if (s.valuePtr) {
+              doc["value"] = static_cast<int>(SETTINGS.*(s.valuePtr));
+            }
+            doc["min"] = s.valueRange.min;
+            doc["max"] = s.valueRange.max;
+            doc["step"] = s.valueRange.step;
+            break;
+          }
+          case SettingType::STRING: {
+            doc["type"] = "string";
+            if (s.obfuscated) {
+              // Device-bound credentials may contain invalid text after an SD card move.
+              doc["value"] = nullptr;
+              doc["hasPassword"] =
+                  s.stringGetter
+                      ? !s.stringGetter().empty()
+                      : s.stringMaxLen > 0 && *(reinterpret_cast<const char*>(&SETTINGS) + s.stringOffset) != '\0';
+            } else if (s.stringGetter) {
+              doc["value"] = s.stringGetter();
+            } else if (s.stringMaxLen > 0) {
+              doc["value"] = reinterpret_cast<const char*>(&SETTINGS) + s.stringOffset;
+            }
+            break;
+          }
+          default:
+            return;
         }
-        break;
-      }
-      case SettingType::VALUE: {
-        doc["type"] = "value";
-        if (s.valuePtr) {
-          doc["value"] = static_cast<int>(SETTINGS.*(s.valuePtr));
-        }
-        doc["min"] = s.valueRange.min;
-        doc["max"] = s.valueRange.max;
-        doc["step"] = s.valueRange.step;
-        break;
-      }
-      case SettingType::STRING: {
-        doc["type"] = "string";
-        if (s.obfuscated) {
-          // Device-bound credentials may contain invalid text after an SD card move.
-          doc["value"] = nullptr;
-          doc["hasPassword"] =
-              s.stringGetter
-                  ? !s.stringGetter().empty()
-                  : s.stringMaxLen > 0 && *(reinterpret_cast<const char*>(&SETTINGS) + s.stringOffset) != '\0';
-        } else if (s.stringGetter) {
-          doc["value"] = s.stringGetter();
-        } else if (s.stringMaxLen > 0) {
-          doc["value"] = reinterpret_cast<const char*>(&SETTINGS) + s.stringOffset;
-        }
-        break;
-      }
-      default:
-        return;
-    }
 
-    // A truncated options list would shift option indexes, so skip the entry instead.
-    if (doc.overflowed()) {
-      LOG_ERR("WEB", "OOM: setting JSON for %s", s.key);
-      return;
-    }
-    if (seenFirst) reply.write(',');
-    seenFirst = true;
-    serializeJson(doc, reply);
-    yield();                          // Yield to allow WiFi and other tasks to process during a slow send
-    resetTaskWatchdogIfSubscribed();  // Reset watchdog: writing a full chunk blocks on the network
-  });
+        // A truncated options list would shift option indexes, so skip the entry instead.
+        if (doc.overflowed()) {
+          LOG_ERR("WEB", "OOM: setting JSON for %s", s.key);
+          return;
+        }
+        if (seenFirst) reply.write(',');
+        seenFirst = true;
+        serializeJson(doc, reply);
+        yield();                          // Yield to allow WiFi and other tasks to process during a slow send
+        resetTaskWatchdogIfSubscribed();  // Reset watchdog: writing a full chunk blocks on the network
+      },
+      hasSavedWords);
 
   reply.write("]");
   reply.end();
@@ -1600,7 +1608,7 @@ void CrossPointWebServer::handlePostSettings() {
   if (!readJsonBody(doc, ErrorFormat::Text)) return;
 
   const bool hasDictionaries = DictionaryRegistry::hasAnyDictionary();
-  const auto& settings = getSettingsList(&sdFontSystem.registry(), hasDictionaries);
+  const auto& settings = getSettingsList(&sdFontSystem.registry(), hasDictionaries, AnkiVocabStore::hasAnySavedWords());
 
   // Checked before any setting changes: the copy into a fixed buffer would silently cut a
   // long value, or one with an embedded NUL.
@@ -1615,6 +1623,7 @@ void CrossPointWebServer::handlePostSettings() {
     }
   }
 
+  const uint8_t prevAnkiFormat = SETTINGS.ankiCsvFormat;
   int applied = 0;
   for (const auto& s : settings) {
     if (!s.key || s.webHidden) continue;
@@ -1671,6 +1680,9 @@ void CrossPointWebServer::handlePostSettings() {
   }
 
   SETTINGS.saveToFile();
+  if (SETTINGS.ankiCsvFormat != prevAnkiFormat) {
+    AnkiVocabStore::syncSdCsvForSetting(SETTINGS.ankiCsvFormat);
+  }
 
   LOG_DBG("WEB", "Applied %d setting(s)", applied);
   server->send(200, "text/plain", String("Applied ") + String(applied) + " setting(s)");
@@ -3390,6 +3402,90 @@ void CrossPointWebServer::handleFontDelete() {
   } else {
     server->send(500, "application/json", "{\"error\":\"Delete failed\"}");
     LOG_ERR("WEB", "Failed to delete font family: %s", familyName);
+  }
+}
+
+void CrossPointWebServer::handleAnkiStatus() const {
+  const auto stats = AnkiVocabStore::getExportStats();
+  JsonDocument doc;
+  doc["total"] = stats.totalCount;
+  doc["newCount"] = stats.newCount;
+  doc["format"] =
+      AnkiVocabStore::formatFromSetting(SETTINGS.ankiCsvFormat) == AnkiCsvFormat::Structured ? "structured" : "basic";
+  sendJson(doc);
+}
+
+void CrossPointWebServer::handleAnkiExport() {
+  const String formatArg = server->arg("format");
+  const String scopeArg = server->arg("scope");
+  const String markArg = server->arg("mark");
+
+  AnkiCsvFormat format = AnkiVocabStore::formatFromSetting(SETTINGS.ankiCsvFormat);
+  if (formatArg == "structured") {
+    format = AnkiCsvFormat::Structured;
+  } else if (formatArg == "basic") {
+    format = AnkiCsvFormat::Basic;
+  }
+  const bool onlyNew = scopeArg == "new";
+  const bool advanceWatermark = markArg != "0";
+
+  constexpr size_t CHUNK_BYTES = 1024;
+  struct CsvStreamCtx {
+    WebServer* srv;
+    std::unique_ptr<char[]> buf;
+    size_t used = 0;
+    bool flush() {
+      if (used == 0) return true;
+      if (!srv->client().connected()) return false;
+      srv->sendContent(buf.get(), used);
+      used = 0;
+      yield();
+      resetTaskWatchdogIfSubscribed();
+      return srv->client().connected() != 0;
+    }
+  } ctx{server.get(), makeUniqueNoThrow<char[]>(CHUNK_BYTES), 0};
+
+  if (!ctx.buf) {
+    LOG_ERR("WEB", "OOM: %u byte Anki CSV export buffer", static_cast<unsigned>(CHUNK_BYTES));
+    server->send(503, "text/plain", "Out of memory");
+    return;
+  }
+
+  server->sendHeader("Content-Disposition", onlyNew ? "attachment; filename=\"crosspoint-anki-new.csv\""
+                                                    : "attachment; filename=\"crosspoint-anki.csv\"");
+  server->sendHeader("Cache-Control", "no-store");
+  server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server->send(200, "text/csv; charset=utf-8", "");
+
+  const auto writeChunk = [](const char* data, size_t len, void* user) -> bool {
+    auto* c = static_cast<CsvStreamCtx*>(user);
+    while (len > 0) {
+      if (!c->srv->client().connected()) return false;
+      if (c->used + len > CHUNK_BYTES && !c->flush()) return false;
+      if (len >= CHUNK_BYTES) {
+        c->srv->sendContent(data, CHUNK_BYTES);
+        data += CHUNK_BYTES;
+        len -= CHUNK_BYTES;
+        yield();
+        resetTaskWatchdogIfSubscribed();
+        if (!c->srv->client().connected()) return false;
+        continue;
+      }
+      memcpy(c->buf.get() + c->used, data, len);
+      c->used += len;
+      break;
+    }
+    return true;
+  };
+
+  uint64_t exportedMaxSeq = 0;
+  const bool streamed = AnkiVocabStore::streamCsvExport(writeChunk, &ctx, format, onlyNew, &exportedMaxSeq);
+  const bool flushed = streamed && ctx.flush();
+  if (flushed && server->client().connected()) {
+    server->sendContent("");
+    if (advanceWatermark && exportedMaxSeq > 0 && server->client().connected()) {
+      AnkiVocabStore::commitExportWatermark(exportedMaxSeq);
+    }
   }
 }
 

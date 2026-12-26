@@ -427,6 +427,51 @@ void ClipSelectionActivity::confirmSelection(const ClippingResult::Action action
   result.endWordIndex = words[last].pageWordIndex;
   result.wordCount = static_cast<uint16_t>(last - first + 1);
   result.cursorAtStart = selected < rangeStart;
+  if (action == ClippingResult::Action::Lookup && mode != Mode::DefinitionLookup && wordCount > 0) {
+    const auto ctxHeap = HalMemory::getDefaultHeap();
+    if (ctxHeap.freeBytes >= 8 * 1024 && ctxHeap.largestBlockBytes >= 2048) {
+      constexpr int CONTEXT_WORD_RADIUS = 35;
+      constexpr size_t CONTEXT_SNIPPET_MAX = 1024;
+      const int ctxFirst = std::max(0, first - CONTEXT_WORD_RADIUS);
+      const int ctxLast = std::min(static_cast<int>(wordCount) - 1, last + CONTEXT_WORD_RADIUS);
+      std::string snippet;
+      snippet.reserve(CONTEXT_SNIPPET_MAX);
+      size_t selStart = 0;
+      size_t selEnd = 0;
+      bool selStarted = false;
+      for (int i = ctxFirst; i <= ctxLast; ++i) {
+        const WordBox& current = words[i];
+        const char* word = cleanWordStart(current.text);
+        char separator = '\0';
+        if (i > ctxFirst) {
+          const WordBox& previous = words[i - 1];
+          const bool sourceKnown = previous.endOffset != UINT32_MAX && current.startOffset != UINT32_MAX;
+          const bool separated = sourceKnown
+                                     ? current.startOffset > previous.endOffset
+                                     : current.row != previous.row || current.x > previous.x + previous.width + 2;
+          if (current.paragraphStart) {
+            separator = '\n';
+          } else if (separated) {
+            separator = ' ';
+          }
+        }
+        const size_t beforeLen = snippet.size();
+        if (!clippingText::append(snippet, word, separator, CONTEXT_SNIPPET_MAX, current.discretionaryHyphen)) {
+          break;
+        }
+        if (i == first && !selStarted) {
+          selStart = beforeLen + (separator != '\0' && beforeLen < snippet.size() ? 1 : 0);
+          selStarted = true;
+        }
+        if (i == last) {
+          selEnd = snippet.size();
+        }
+      }
+      if (selStarted && selEnd > selStart) {
+        result.sentence = clippingText::extractContextSentence(snippet, selStart, selEnd - selStart);
+      }
+    }
+  }
   result.startOffset = UINT32_MAX;
   result.endOffset = 0;
   for (int i = first; i <= last; ++i) {

@@ -276,6 +276,7 @@ struct DictionaryDefinitionActivity {
   bool prepareFont(std::string&, int);
   int measureSpan(int, const char*, size_t, EpdFontFamily::Style = EpdFontFamily::REGULAR) const;
   void showMessage(StrId);
+  void refreshSavedState() {}
   bool probeAllDictionaries(const char*, std::vector<DictHit>&, Dictionary::LookupResult&);
   void navigateDefinition(bool);
   bool restoreCurrentDefinition(bool);

@@ -88,6 +88,9 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   if (availability.hasDictionaries) {
     items.push_back({MenuAction::DICTIONARY, StrId::STR_LOOKUP});
   }
+  if (availability.hasDictionaries || availability.hasSavedWords) {
+    items.push_back({MenuAction::SAVED_WORDS, StrId::STR_SAVED_WORDS});
+  }
   items.push_back({MenuAction::ROTATE_SCREEN, StrId::STR_ORIENTATION});
   items.push_back({MenuAction::AUTO_PAGE_TURN, StrId::STR_AUTO_TURN_PAGES_PER_MIN});
   items.push_back({MenuAction::GO_TO_PERCENT, StrId::STR_GO_TO_PERCENT});

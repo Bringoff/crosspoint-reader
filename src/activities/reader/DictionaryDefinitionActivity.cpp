@@ -28,6 +28,8 @@
 #include "util/DictHtmlPages.h"
 #include "util/HtmlToPlainText.h"
 #include "util/TaskWatchdog.h"
+#include "vocabulary/AnkiCsvFormatter.h"
+#include "vocabulary/AnkiVocabStore.h"
 
 namespace {
 
@@ -155,12 +157,19 @@ const char* DictionaryDefinitionActivity::activeDictionaryName() const {
   return lookup->dictionary.displayName().c_str();
 }
 
+void DictionaryDefinitionActivity::refreshSavedState() {
+  if (!lookup) return;
+  lookup->currentSaved = AnkiVocabStore::isSaved(lookup->query, activeDictionaryName());
+}
+
 void DictionaryDefinitionActivity::onEnter() {
   Activity::onEnter();
   initialLayoutFailed = !prepareDefinition(content);
   if (initialLayoutFailed) {
     content.lines.clear();
     showMessage(StrId::STR_DICT_LOW_MEMORY);
+  } else {
+    refreshSavedState();
   }
   requestUpdate();
 }
@@ -491,8 +500,64 @@ bool DictionaryDefinitionActivity::switchDictionary(const int delta, const bool 
   lookup->currentHit = static_cast<size_t>(target);
   next.currentPage = atLastPage ? std::max(0, next.totalPages - 1) : 0;
   content = std::move(next);
+  refreshSavedState();
   requestUpdate();
   return true;
+}
+
+void DictionaryDefinitionActivity::saveDefinitionTextLocked(const std::string_view text,
+                                                            const AnkiVocabStore::SaveMode mode) {
+  if (!lookup) return;
+  if (text.empty()) {
+    showMessage(StrId::STR_WORD_SAVE_FAILED);
+    return;
+  }
+
+  VocabularyContext saveContext = lookup->vocabulary;
+  // Nested lookups come from inside a definition rather than the book's sentence.
+  if (lookup->depth > 0) saveContext.sentence.clear();
+
+  const auto csvFormat = AnkiVocabStore::formatFromSetting(SETTINGS.ankiCsvFormat);
+  const auto res =
+      AnkiVocabStore::toggleDefinition(saveContext, lookup->query, content.headword, activeDictionaryName(), text,
+                                       /*htmlDefinition=*/false, csvFormat, mode);
+  switch (res) {
+    case AnkiVocabStore::ToggleResult::Added:
+    case AnkiVocabStore::ToggleResult::Updated:
+      lookup->currentSaved = true;
+      showMessage(StrId::STR_WORD_SAVED);
+      break;
+    case AnkiVocabStore::ToggleResult::Appended:
+      lookup->currentSaved = true;
+      showMessage(StrId::STR_WORD_DEF_APPENDED);
+      break;
+    case AnkiVocabStore::ToggleResult::Removed:
+      lookup->currentSaved = false;
+      showMessage(StrId::STR_WORD_REMOVED);
+      break;
+    case AnkiVocabStore::ToggleResult::Error:
+      showMessage(StrId::STR_WORD_SAVE_FAILED);
+      break;
+  }
+}
+
+void DictionaryDefinitionActivity::saveFullDefinitionLocked(const AnkiVocabStore::SaveMode mode) {
+  if (!lookup) return;
+  std::string extracted;
+  std::string_view defView;
+  if (!content.text.empty()) {
+    defView = content.text;
+  } else if (!content.pages.empty()) {
+    extracted = extractDictionaryPagesPlainText(content.pages, AnkiCsvFormatter::MAX_DEFINITION_BYTES);
+    defView = extracted;
+  }
+  saveDefinitionTextLocked(defView, mode);
+}
+
+void DictionaryDefinitionActivity::toggleSaveCurrentDefinition() {
+  if (!lookup) return;
+  RenderLock lock;
+  saveFullDefinitionLocked(AnkiVocabStore::SaveMode::Toggle);
 }
 
 void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
@@ -613,6 +678,7 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   }
   lookup->pendingWord.clear();
   content = std::move(next);
+  refreshSavedState();
   requestUpdate();
 }
 
@@ -800,7 +866,7 @@ void DictionaryDefinitionActivity::loop() {
     return;
   }
   if (lookup && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    startSelection();
+    toggleSaveCurrentDefinition();
     return;
   }
 
@@ -812,16 +878,21 @@ void DictionaryDefinitionActivity::loop() {
     int ty = 0;
     if (mappedInput.wasScreenTapped(tx, ty)) {
       TouchRect barRect;
+      TouchRect saveRect;
       TouchRect prevRect;
       TouchRect nextRect;
       {
         RenderLock lock;
         barRect = dictBarRect;
+        saveRect = saveButtonRect;
         prevRect = prevDictRect;
         nextRect = nextDictRect;
       }
       if (barRect.contains(tx, ty)) {
-        if (prevRect.contains(tx, ty)) {
+        if (saveRect.contains(tx, ty)) {
+          haptic_feedback::touchAction();
+          toggleSaveCurrentDefinition();
+        } else if (prevRect.contains(tx, ty)) {
           if (switchDictionary(-1, false)) haptic_feedback::touchAction();
         } else if (nextRect.contains(tx, ty)) {
           if (switchDictionary(+1, false)) haptic_feedback::touchAction();
@@ -953,6 +1024,7 @@ void DictionaryDefinitionActivity::drawDictionaryBar(const int x, const int y, c
   dictBarRect.clear();
   prevDictRect.clear();
   nextDictRect.clear();
+  saveButtonRect.clear();
   if (!lookup || width <= 0 || height <= 0) return;
 
   dictBarRect = {x, y, width, height};
@@ -963,11 +1035,40 @@ void DictionaryDefinitionActivity::drawDictionaryBar(const int x, const int y, c
   const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
   const int textY = y + std::max(0, (height - lineH) / 2);
 
-  // Dictionary switcher: "< 1/3 - DictName >" (or plain "DictName").
+  // Right-aligned Save / Saved pill (solid inverted when saved, outlined with "+" when unsaved).
+  char saveLabel[32];
+  if (lookup->currentSaved) {
+    snprintf(saveLabel, sizeof(saveLabel), "%s", tr(STR_SAVED_TO_ANKI));
+  } else {
+    snprintf(saveLabel, sizeof(saveLabel), "+ %s", tr(STR_SAVE_TO_ANKI));
+  }
+  const int pillPadX = 10;
+  const int checkReserve = lookup->currentSaved ? 14 : 0;
+  const int pillW = std::min(width / 2, renderer.getTextWidth(SMALL_FONT_ID, saveLabel) + 2 * pillPadX + checkReserve);
+  const int pillH = std::min(height - 4, lineH + 8);
+  const int pillX = innerRight - pillW;
+  const int pillY = y + std::max(0, (height - pillH) / 2);
+  if (lookup->currentSaved) {
+    renderer.fillRect(pillX, pillY, pillW, pillH, true);
+    // Crisp 2-segment vector checkmark so saved state never relies on a font glyph.
+    const int cx = pillX + pillPadX;
+    const int cy = pillY + pillH / 2;
+    renderer.drawLine(cx, cy, cx + 3, cy + 3, false);
+    renderer.drawLine(cx + 3, cy + 3, cx + 9, cy - 4, false);
+    renderer.drawText(SMALL_FONT_ID, pillX + pillPadX + checkReserve, pillY + std::max(0, (pillH - lineH) / 2),
+                      saveLabel, false);
+  } else {
+    renderer.drawRect(pillX, pillY, pillW, pillH, true);
+    renderer.drawText(SMALL_FONT_ID, pillX + pillPadX, pillY + std::max(0, (pillH - lineH) / 2), saveLabel, true);
+  }
+  // Generous touch hit target covering the full bar height on the right.
+  saveButtonRect = {pillX - 6, y, (innerRight - pillX) + pad + 6, height};
+
+  // Left/center dictionary switcher: "< 1/3 - DictName >" (or plain "DictName").
   const bool multi = lookup->hits.size() > 1;
   const int arrowSlot = multi ? 32 : 0;
   const int labelLeft = innerX + arrowSlot;
-  const int labelRight = innerRight - arrowSlot;
+  const int labelRight = pillX - 8 - arrowSlot;
   const int maxLabelW = std::max(0, labelRight - labelLeft);
 
   if (multi) {
@@ -978,8 +1079,8 @@ void DictionaryDefinitionActivity::drawDictionaryBar(const int x, const int y, c
       prevDictRect = {x, y, pad + arrowSlot + 8, height};
     }
     if (hasNext) {
-      renderer.drawText(SMALL_FONT_ID, innerRight - arrowSlot + 10, textY, ">", true);
-      nextDictRect = {innerRight - arrowSlot - 4, y, arrowSlot + pad + 4, height};
+      renderer.drawText(SMALL_FONT_ID, pillX - 8 - arrowSlot + 10, textY, ">", true);
+      nextDictRect = {pillX - 8 - arrowSlot - 4, y, arrowSlot + 8, height};
     }
   }
 
@@ -1034,7 +1135,7 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   const bool hasPrev = currentPage > 0 || (hasMultipleDictionaries() && lookup->currentHit > 0);
   const bool hasNext =
       currentPage + 1 < totalPages || (hasMultipleDictionaries() && lookup->currentHit + 1 < lookup->hits.size());
-  const char* confirmLabel = lookup ? tr(STR_LOOKUP) : "";
+  const char* confirmLabel = lookup ? (lookup->currentSaved ? tr(STR_SAVED_TO_ANKI) : tr(STR_SAVE_TO_ANKI)) : "";
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, (hasPrev ? "<" : ""), (hasNext ? ">" : ""));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (messageVisible) {

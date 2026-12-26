@@ -155,6 +155,10 @@ class CrossPointWebServer {
   void handlePostWifiNetwork();
   void handleDeleteWifiNetwork();
 
+  // Anki vocabulary export handlers
+  void handleAnkiStatus() const;
+  void handleAnkiExport();
+
   // Dictionary order & enable/disable handlers
   void handleGetDictionaries() const;
   void handlePostDictionaries();

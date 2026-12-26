@@ -1,0 +1,12 @@
+#pragma once
+
+enum class HomeMenuItem {
+  NONE,
+  FILE_BROWSER,
+  LIBRARY,
+  PLUGINS,
+  OPDS_BROWSER,
+  SAVED_WORDS,
+  FILE_TRANSFER,
+  SETTINGS_MENU
+};

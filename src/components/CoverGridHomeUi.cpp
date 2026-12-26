@@ -12,6 +12,7 @@
 #include "UITheme.h"
 #include "icons/blocks.h"
 #include "icons/book.h"
+#include "icons/bookmark.h"
 #include "icons/folder.h"
 #include "icons/library.h"
 #include "icons/settings2.h"
@@ -33,9 +34,11 @@ int rememberedThumbHeight = 0;
 CoverGridHomeUi::CoverGridHomeUi(GfxRenderer& renderer)
     : UiAppHost(renderer), coverCache(renderer), renderer(renderer) {}
 
-void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, const SlotTab slot, bool continuing) {
+void CoverGridHomeUi::begin(const std::vector<RecentBook>& recent, const std::span<const HomeMenuItem> menuItems,
+                            bool continuing) {
   books = &recent;
-  slotTab = slot;
+  menuOrderCount = std::min(menuItems.size(), MAX_TABS);
+  for (size_t i = 0; i < menuOrderCount; ++i) menuOrder[i] = menuItems[i];
   hasContinueReading = continuing;
   if (!recent.empty()) coverCache.begin();
   resetUi();
@@ -288,16 +291,42 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
 }
 
 void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
-  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
   int count = 0;
-  for (int i = 0; i < 5; ++i) {
-    if (i == 2 && slotTab == SlotTab::NONE) continue;
-    auto& tab = tabItems[count];
-    tab.value = books->size() + count;
+  for (size_t i = 0; i < menuOrderCount; ++i) {
+    const uint8_t* icon = nullptr;
+    switch (menuOrder[i]) {
+      case HomeMenuItem::FILE_BROWSER:
+        icon = FolderIcon;
+        break;
+      case HomeMenuItem::LIBRARY:
+        icon = LibraryIcon;
+        break;
+      case HomeMenuItem::PLUGINS:
+        icon = BlocksIcon;
+        break;
+      case HomeMenuItem::OPDS_BROWSER:
+        icon = BookIcon;
+        break;
+      case HomeMenuItem::SAVED_WORDS:
+        icon = BookmarkIcon;
+        break;
+      case HomeMenuItem::FILE_TRANSFER:
+        icon = TransferIcon;
+        break;
+      case HomeMenuItem::SETTINGS_MENU:
+        icon = Settings2Icon;
+        break;
+      case HomeMenuItem::NONE:
+        continue;
+    }
+    auto& tab = tabItems[static_cast<size_t>(count)];
+    tab.value = static_cast<int>(books->size()) + count;
     tab.selected = selected == tab.value;
     tab.label = nullptr;
+    tabIcons[static_cast<size_t>(count)] = icon;
     ++count;
   }
+
   tabs.tabs = tabItems.data();
   tabs.count = count;
   tabs.layout = fui::TabBarLayout::SpaceBetween;
@@ -308,9 +337,10 @@ void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
   tabs.iconPainter = [](fui::DrawTarget&, fui::Rect iconRect, const fui::TabItem& tab, uint8_t, void* user) {
     const auto& self = *static_cast<CoverGridHomeUi*>(user);
     const int index = tab.value - static_cast<int>(self.books->size());
-    const int icon = self.slotTab == SlotTab::NONE && index >= 2 ? index + 1 : index;
-    const uint8_t* bitmap = icon == 2 && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
-    self.renderer.drawIcon(bitmap, iconRect.x, iconRect.y, iconRect.width);
+    if (index < 0 || index >= static_cast<int>(self.tabIcons.size()) || !self.tabIcons[static_cast<size_t>(index)]) {
+      return false;
+    }
+    self.renderer.drawIcon(self.tabIcons[static_cast<size_t>(index)], iconRect.x, iconRect.y, iconRect.width);
     return true;
   };
   // No pill fill; the underline marks the selected tab.

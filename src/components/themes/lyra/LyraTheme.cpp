@@ -326,14 +326,28 @@ void LyraTheme::drawEmptyRecents(const GfxRenderer& renderer, const Rect rect) c
   renderer.drawText(UI_10_FONT_ID, rect.x + padding, rect.y + rect.height / 2 + 2, tr(STR_START_READING), true);
 }
 
+BaseTheme::MenuRowLayout LyraTheme::getMenuRowLayout(const GfxRenderer& renderer, const Rect rect,
+                                                     const int buttonCount) const {
+  int rowHeight = LyraMetrics::values.menuRowHeight;
+  int spacing = LyraMetrics::values.menuSpacing;
+  if (buttonCount > 0 && rect.height > 0 && buttonCount * rowHeight + (buttonCount - 1) * spacing > rect.height) {
+    spacing = std::min(spacing, 4);
+    const int maxHeight = (rect.height - (buttonCount - 1) * spacing) / buttonCount;
+    const int minHeight = std::max(mainMenuIconSize + 4, renderer.getLineHeight(UI_12_FONT_ID) + 8);
+    rowHeight = std::min(rowHeight, std::max(minHeight, maxHeight));
+  }
+  return {rect.y, rowHeight, rowHeight + spacing};
+}
+
 void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                const std::function<std::string(int index)>& buttonLabel,
                                const std::function<UIIcon(int index)>& rowIcon) const {
+  const MenuRowLayout layout = getMenuRowLayout(renderer, rect, buttonCount);
+  const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const int tileWidth = rect.width - LyraMetrics::values.contentSidePadding * 2;
   for (int i = 0; i < buttonCount; ++i) {
-    int tileWidth = rect.width - LyraMetrics::values.contentSidePadding * 2;
-    Rect tileRect = Rect{rect.x + LyraMetrics::values.contentSidePadding,
-                         rect.y + i * (LyraMetrics::values.menuRowHeight + LyraMetrics::values.menuSpacing), tileWidth,
-                         LyraMetrics::values.menuRowHeight};
+    Rect tileRect = Rect{rect.x + LyraMetrics::values.contentSidePadding, layout.firstRowY + i * layout.rowStep,
+                         tileWidth, layout.rowHeight};
 
     const bool selected = selectedIndex == i;
 
@@ -344,14 +358,13 @@ void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     std::string labelStr = buttonLabel(i);
     const char* label = labelStr.c_str();
     int textX = tileRect.x + 16;
-    const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
-    const int textY = tileRect.y + (LyraMetrics::values.menuRowHeight - lineHeight) / 2;
+    const int textY = tileRect.y + (layout.rowHeight - lineHeight) / 2;
 
     if (rowIcon != nullptr) {
       UIIcon icon = rowIcon(i);
       const uint8_t* iconBitmap = iconForName(icon);
       if (iconBitmap != nullptr) {
-        renderer.drawIcon(iconBitmap, textX, textY, mainMenuIconSize);
+        renderer.drawIcon(iconBitmap, textX, tileRect.y + (layout.rowHeight - mainMenuIconSize) / 2, mainMenuIconSize);
         textX += mainMenuIconSize + hPaddingInSelection + 2;
       }
     }

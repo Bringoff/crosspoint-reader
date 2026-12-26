@@ -863,6 +863,41 @@
     .log-summary-table .increased {
       color: var(--warning-color);
     }
+    .anki-export-card {
+      display: none;
+      margin-bottom: 16px;
+      padding: 14px 18px;
+    }
+    .anki-export-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .anki-export-meta h3 {
+      margin: 0 0 4px 0;
+      font-size: 1em;
+    }
+    .anki-export-meta p {
+      margin: 0;
+      color: var(--label-color);
+      font-size: 0.9em;
+    }
+    .anki-export-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .anki-format-select {
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      background: var(--card-bg);
+      color: var(--font-color);
+      font-size: 0.9em;
+    }
   </style>
   <link rel="stylesheet" href="/assets/web.css" />
   <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
@@ -892,6 +927,24 @@
   </div>
   <div id="failedFilesList"></div>
   <button class="retry-all-btn" onclick="retryAllFailedUploads()">Retry All Failed Uploads</button>
+</div>
+
+<!-- Anki Vocabulary Export Card (shown when saved words exist) -->
+<div class="card anki-export-card" id="ankiExportCard">
+  <div class="anki-export-row">
+    <div class="anki-export-meta">
+      <h3>Anki Vocabulary</h3>
+      <p id="ankiStatusText"></p>
+    </div>
+    <div class="anki-export-controls">
+      <select id="ankiFormatSelect" class="anki-format-select" aria-label="Anki CSV Format">
+        <option value="basic">Basic (Zero Setup)</option>
+        <option value="structured">Structured (Custom Note Type)</option>
+      </select>
+      <button id="ankiDownloadNewBtn" class="action-btn upload-action-btn" onclick="downloadAnkiCsv('new')">Download New (.csv)</button>
+      <button id="ankiDownloadAllBtn" class="action-btn folder-action-btn" onclick="downloadAnkiCsv('all')">Download All (.csv)</button>
+    </div>
+  </div>
 </div>
 
 <div class="card">
@@ -4085,7 +4138,69 @@ function retryAllFailedUploads() {
 
     xhr.send(formData);
   }
+  async function loadAnkiStatus() {
+    try {
+      const resp = await fetch('/api/anki/status');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const card = document.getElementById('ankiExportCard');
+      if (!card) return;
+      if (!data.total) {
+        card.style.display = 'none';
+        return;
+      }
+      card.style.display = 'block';
+      const statusEl = document.getElementById('ankiStatusText');
+      if (statusEl) {
+        statusEl.textContent = data.total + ' saved (' + data.newCount + ' new since last export)';
+      }
+      const fmtSel = document.getElementById('ankiFormatSelect');
+      if (fmtSel && !fmtSel.dataset.userChanged && (data.format === 'basic' || data.format === 'structured')) {
+        fmtSel.value = data.format;
+      }
+      const newBtn = document.getElementById('ankiDownloadNewBtn');
+      if (newBtn) {
+        newBtn.disabled = data.newCount === 0;
+      }
+    } catch (e) {
+      console.warn('Anki status unavailable:', e);
+    }
+  }
+
+  async function downloadAnkiCsv(scope) {
+    const fmtSel = document.getElementById('ankiFormatSelect');
+    const format = fmtSel ? fmtSel.value : 'basic';
+    const url = '/api/anki/export?format=' + encodeURIComponent(format) + '&scope=' + encodeURIComponent(scope) + '&mark=1';
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        showNotification('Anki export failed', 'error');
+        return;
+      }
+      const blob = await resp.blob();
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = scope === 'new' ? 'crosspoint-anki-new.csv' : 'crosspoint-anki.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function() { URL.revokeObjectURL(dlUrl); }, 2000);
+      loadAnkiStatus();
+    } catch (e) {
+      showNotification('Anki export failed: ' + e.message, 'error');
+    }
+  }
+
+  const ankiFmtSelect = document.getElementById('ankiFormatSelect');
+  if (ankiFmtSelect) {
+    ankiFmtSelect.addEventListener('change', function() {
+      ankiFmtSelect.dataset.userChanged = '1';
+    });
+  }
+
   hydrate();
+  loadAnkiStatus();
 </script>
 </body>
 </html>

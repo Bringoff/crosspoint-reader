@@ -204,6 +204,8 @@ constexpr SettingDef SETTINGS_TABLE[] = {
            LABELS<StrId::STR_MENU_STYLE_LIST, StrId::STR_MENU_STYLE_TOOLBAR>, "readerMenuStyle", StrId::STR_CAT_READER),
     toggle(StrId::STR_SAVE_VOCABULARY_LOOKUPS, &S::vocabularyHistoryEnabled, "vocabularyHistoryEnabled",
            StrId::STR_CAT_READER),
+    choice(StrId::STR_ANKI_CSV_FORMAT, &S::ankiCsvFormat,
+           LABELS<StrId::STR_ANKI_FMT_BASIC, StrId::STR_ANKI_FMT_STRUCTURED>, "ankiCsvFormat", StrId::STR_CAT_READER),
 
 // --- Controls ---
 #if FREEINK_CAP_HAPTIC

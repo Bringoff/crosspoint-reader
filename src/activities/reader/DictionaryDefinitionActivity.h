@@ -13,6 +13,7 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 #include "util/Dictionary.h"
+#include "vocabulary/AnkiVocabStore.h"
 #include "vocabulary/VocabularyStore.h"
 
 // Paged viewer for one dictionary definition. HTML definitions are laid out
@@ -111,6 +112,7 @@ class DictionaryDefinitionActivity final : public Activity {
     std::vector<DictHit> hits;
     size_t currentHit = 0;
     VocabularyContext vocabulary;
+    bool currentSaved = false;
   };
 
   bool prepareDefinition(Definition& next, bool forcePlain = false);
@@ -127,6 +129,10 @@ class DictionaryDefinitionActivity final : public Activity {
   bool switchDictionary(int delta, bool atLastPage);
   bool hasMultipleDictionaries() const { return lookup && lookup->hits.size() > 1; }
   const char* activeDictionaryName() const;
+  void refreshSavedState();
+  void saveDefinitionTextLocked(std::string_view text, AnkiVocabStore::SaveMode mode);
+  void saveFullDefinitionLocked(AnkiVocabStore::SaveMode mode);
+  void toggleSaveCurrentDefinition();
   bool probeAllDictionaries(const char* word, std::vector<DictHit>& outHits, Dictionary::LookupResult& firstError);
   bool restoreCurrentDefinition(bool styled);
   void showMessage(StrId message);
@@ -143,4 +149,5 @@ class DictionaryDefinitionActivity final : public Activity {
   TouchRect dictBarRect;
   TouchRect prevDictRect;
   TouchRect nextDictRect;
+  TouchRect saveButtonRect;
 };

@@ -359,10 +359,12 @@ inline void buildFontOptions(SettingInfo& s, const SdCardFontRegistry* registry)
 // nullptr for entries without a key (actions). The visited entry is valid only
 // during the callback; move from it to keep it.
 template <typename Wants, typename Visit>
-void forEachSetting(const SdCardFontRegistry* registry, const bool hasDictionaries, Wants wants, Visit visit) {
+void forEachSetting(const SdCardFontRegistry* registry, const bool hasDictionaries, Wants wants, Visit visit,
+                    const bool hasSavedWords = false) {
   auto each = [&](SettingInfo& s) {
     if (isHiddenOnDevice(s)) return;
     if (s.valuePtr == &CrossPointSettings::vocabularyHistoryEnabled && !hasDictionaries) return;
+    if (s.valuePtr == &CrossPointSettings::ankiCsvFormat && !hasDictionaries && !hasSavedWords) return;
     if (!wants(s.key)) return;
     buildFontOptions(s, registry);
     visit(s);
@@ -372,10 +374,11 @@ void forEachSetting(const SdCardFontRegistry* registry, const bool hasDictionari
 
 // UI callers own the list for runtime filtering and font/dictionary options.
 inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry = nullptr,
-                                                const bool hasDictionaries = false) {
+                                                const bool hasDictionaries = false, const bool hasSavedWords = false) {
   std::vector<SettingInfo> v;
   v.reserve(countBaseSettings());
   forEachSetting(
-      registry, hasDictionaries, [](const char*) { return true; }, [&v](SettingInfo& s) { v.push_back(std::move(s)); });
+      registry, hasDictionaries, [](const char*) { return true; }, [&v](SettingInfo& s) { v.push_back(std::move(s)); },
+      hasSavedWords);
   return v;
 }

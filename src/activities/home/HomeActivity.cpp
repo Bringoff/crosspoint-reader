@@ -28,17 +28,45 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookProgress.h"
+#include "util/DictionaryRegistry.h"
+#include "vocabulary/AnkiVocabStore.h"
 
-int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
-  if (!recentBooks.empty()) {
-    count += recentBooks.size();
+void HomeActivity::buildMenuOrder() {
+  menuOrderCount = 0;
+  menuOrder[menuOrderCount++] = HomeMenuItem::FILE_BROWSER;
+  menuOrder[menuOrderCount++] = HomeMenuItem::LIBRARY;
+  if (const HomeMenuItem slot = slotItem(); slot != HomeMenuItem::NONE) {
+    menuOrder[menuOrderCount++] = slot;
   }
-  if (slotItem() != HomeMenuItem::NONE) {
-    count++;
+  if (hasSavedWords) {
+    menuOrder[menuOrderCount++] = HomeMenuItem::SAVED_WORDS;
   }
-  return count;
+  menuOrder[menuOrderCount++] = HomeMenuItem::FILE_TRANSFER;
+  menuOrder[menuOrderCount++] = HomeMenuItem::SETTINGS_MENU;
 }
+
+int HomeActivity::menuItemToIndex(const HomeMenuItem item) const {
+  for (size_t i = 0; i < menuOrderCount; ++i) {
+    if (menuOrder[i] == item) return static_cast<int>(i);
+  }
+  // File Transfer also opens the OPDS browser, so return there when Plugins occupies the slot.
+  if (item == HomeMenuItem::OPDS_BROWSER) {
+    for (size_t i = 0; i < menuOrderCount; ++i) {
+      if (menuOrder[i] == HomeMenuItem::FILE_TRANSFER) return static_cast<int>(i);
+    }
+  }
+  return 0;
+}
+
+Rect HomeActivity::menuRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
+  const int menuBottom = safe.y + safe.height;
+  return Rect{safe.x, menuTop, safe.width, std::max(0, menuBottom - menuTop)};
+}
+
+int HomeActivity::getMenuItemCount() const { return static_cast<int>(recentBooks.size() + menuOrderCount); }
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
   recentBooks.clear();
@@ -276,6 +304,8 @@ void HomeActivity::onEnter() {
   // even when no SD plugins are installed yet so Plugin Hub can be installed
   // from inside the Plugins screen (or users can sideload plugins manually).
   hasPlugins = SETTINGS.pluginsEnabled != 0;
+  hasSavedWords = AnkiVocabStore::hasAnySavedWords() || DictionaryRegistry::hasAnyDictionary();
+  buildMenuOrder();
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   if (UITheme::getInstance().hasCoverGridHome()) {
@@ -288,11 +318,7 @@ void HomeActivity::onEnter() {
   if (coverGridUi) {
     fillCoverGridFromLibrary();
     resolveGridCoverPaths();
-    const HomeMenuItem slot = slotItem();
-    coverGridUi->begin(recentBooks,
-                       slot == HomeMenuItem::PLUGINS        ? CoverGridHomeUi::SlotTab::PLUGINS
-                       : slot == HomeMenuItem::OPDS_BROWSER ? CoverGridHomeUi::SlotTab::OPDS
-                                                            : CoverGridHomeUi::SlotTab::NONE,
+    coverGridUi->begin(recentBooks, std::span<const HomeMenuItem>(menuOrder.data(), menuOrderCount),
                        hasContinueReading);
   } else if (hasContinueReading &&
              (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID)) {
@@ -300,7 +326,7 @@ void HomeActivity::onEnter() {
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem());
+  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem);
 
   // Trigger first update
   requestUpdate();
@@ -362,7 +388,8 @@ void HomeActivity::loop() {
       return;
     }
     const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, slotItem())) {
+    if (menuIndex < 0 || static_cast<size_t>(menuIndex) >= menuOrderCount) return;
+    switch (menuOrder[static_cast<size_t>(menuIndex)]) {
       case HomeMenuItem::FILE_BROWSER:
         onFileBrowserOpen();
         break;
@@ -375,13 +402,16 @@ void HomeActivity::loop() {
       case HomeMenuItem::OPDS_BROWSER:
         onOpdsBrowserOpen();
         break;
+      case HomeMenuItem::SAVED_WORDS:
+        onSavedWordsOpen();
+        break;
       case HomeMenuItem::FILE_TRANSFER:
         onFileTransferOpen();
         break;
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
-      default:
+      case HomeMenuItem::NONE:
         break;
     }
   };
@@ -484,15 +514,13 @@ void HomeActivity::loop() {
     return;
   }
 
-  const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
+  const Rect mRect = menuRect();
   const int renderedMenuCount =
       menuCount - (metrics.homeContinueReadingInMenu ? 0 : static_cast<int>(recentBooks.size()));
   int menuRow = -1;
-  // Row height from the theme, not the metrics table: RoundedRaff draws
-  // font-derived rows and the touch grid must match the visuals exactly.
-  const int menuRowHeight = GUI.getMenuRowHeight(renderer);
-  const auto menuTouch = mappedInput.rowTouch(menuRow, menuTop, menuRowHeight + metrics.menuSpacing, renderedMenuCount,
-                                              0, INT32_MAX, menuRowHeight);
+  const BaseTheme::MenuRowLayout rowLayout = GUI.getMenuRowLayout(renderer, mRect, renderedMenuCount);
+  const auto menuTouch = mappedInput.rowTouch(menuRow, rowLayout.firstRowY, rowLayout.rowStep, renderedMenuCount, 0,
+                                              INT32_MAX, rowLayout.rowHeight);
   if (menuTouch != MappedInputManager::RowTouch::None) {
     const int touchedIndex =
         metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
@@ -583,31 +611,57 @@ void HomeActivity::render(RenderLock&&) {
                           recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
                           std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
 
-  // Build menu items dynamically
-  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
-                                        tr(STR_SETTINGS_TITLE)};
-  std::vector<UIIcon> menuIcons = {Folder, Library, Transfer, Settings};
-
-  if (slotItem() != HomeMenuItem::NONE) {
-    menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
-    menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
-  }
+  // Build menu labels/icons from the single menuOrder list without heap allocation.
+  std::array<const char*, 7> menuItems{};
+  std::array<UIIcon, 7> menuIcons{};
+  size_t itemCount = 0;
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
-    // Insert Continue Reading at the top if enabled in theme
-    menuItems.insert(menuItems.begin(), tr(STR_CONTINUE_READING));
-    menuIcons.insert(menuIcons.begin(), Book);
+    menuItems[itemCount] = tr(STR_CONTINUE_READING);
+    menuIcons[itemCount] = Book;
+    ++itemCount;
+  }
+  for (size_t i = 0; i < menuOrderCount; ++i) {
+    switch (menuOrder[i]) {
+      case HomeMenuItem::FILE_BROWSER:
+        menuItems[itemCount] = tr(STR_BROWSE_FILES);
+        menuIcons[itemCount] = Folder;
+        break;
+      case HomeMenuItem::LIBRARY:
+        menuItems[itemCount] = tr(STR_LIBRARY);
+        menuIcons[itemCount] = Library;
+        break;
+      case HomeMenuItem::PLUGINS:
+        menuItems[itemCount] = tr(STR_PLUGINS);
+        menuIcons[itemCount] = Plugins;
+        break;
+      case HomeMenuItem::OPDS_BROWSER:
+        menuItems[itemCount] = tr(STR_OPDS_BROWSER);
+        menuIcons[itemCount] = Book;
+        break;
+      case HomeMenuItem::SAVED_WORDS:
+        menuItems[itemCount] = tr(STR_SAVED_WORDS);
+        menuIcons[itemCount] = Bookmark;
+        break;
+      case HomeMenuItem::FILE_TRANSFER:
+        menuItems[itemCount] = tr(STR_FILE_TRANSFER);
+        menuIcons[itemCount] = Transfer;
+        break;
+      case HomeMenuItem::SETTINGS_MENU:
+        menuItems[itemCount] = tr(STR_SETTINGS_TITLE);
+        menuIcons[itemCount] = Settings;
+        break;
+      case HomeMenuItem::NONE:
+        continue;
+    }
+    ++itemCount;
   }
 
   GUI.drawButtonMenu(
-      renderer,
-      Rect{content.x, metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset, content.width,
-           pageHeight - (metrics.headerHeight + metrics.homeTopPadding + metrics.verticalSpacing +
-                         metrics.homeMenuTopOffset + metrics.buttonHintsHeight)},
-      static_cast<int>(menuItems.size()),
-      metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
-      [&menuItems](int index) { return std::string(menuItems[index]); },
-      [&menuIcons](int index) { return menuIcons[index]; });
+      renderer, menuRect(), static_cast<int>(itemCount),
+      metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - static_cast<int>(recentBooks.size()),
+      [&menuItems](int index) { return std::string(menuItems[static_cast<size_t>(index)]); },
+      [&menuIcons](int index) { return menuIcons[static_cast<size_t>(index)]; });
 
   const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT), tr(STR_DIR_UP),
                                             tr(STR_DIR_DOWN));
@@ -636,3 +690,5 @@ void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }
+
+void HomeActivity::onSavedWordsOpen() { activityManager.goToSavedWords(); }

@@ -30,4 +30,10 @@ inline bool append(std::string& text, std::string_view word, const char separato
   text.append(word);
   return true;
 }
+
+// Extract the sentence containing [selectionStart, selectionStart + selectionLen)
+// from a joined text snippet, collapsing whitespace and centering around the
+// selection if the sentence exceeds maxBytes.
+std::string extractContextSentence(std::string_view snippet, size_t selectionStart, size_t selectionLen,
+                                   size_t maxBytes = 320);
 }  // namespace clippingText

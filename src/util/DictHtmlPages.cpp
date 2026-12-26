@@ -5,12 +5,15 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <Utf8.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <string_view>
 
 #include "CrossPointSettings.h"
+#include "clippings/ClippingText.h"
 
 namespace {
 
@@ -278,4 +281,94 @@ bool buildDictionaryHtmlPages(GfxRenderer& renderer, const std::string& definiti
     return false;
   }
   return true;
+}
+
+std::string extractDictionaryPagesPlainText(const std::vector<std::unique_ptr<Page>>& pages, const size_t maxBytes) {
+  std::string out;
+  if (maxBytes == 0) return out;
+  out.reserve(std::min<size_t>(maxBytes, 1024));
+
+  std::vector<uint16_t> order;
+  order.reserve(64);
+  bool paragraphStartPending = false;
+  uint32_t prevEndOffset = UINT32_MAX;
+  bool prevDiscretionaryHyphen = false;
+
+  for (const auto& page : pages) {
+    if (!page || out.size() >= maxBytes) break;
+    for (const auto& element : page->elements) {
+      if (!element || element->getTag() != TAG_PageLine) continue;
+      const TextBlock* block = static_cast<const PageLine*>(element.get())->getBlock();
+      if (!block || !block->valid() || block->wordCount() == 0) continue;
+
+      const uint16_t count = block->wordCount();
+      order.resize(count);
+      bool allSourcesKnown = true;
+      for (uint16_t i = 0; i < count; ++i) {
+        order[i] = i;
+        const auto range = block->wordSourceRange(i);
+        if (range.start == UINT32_MAX || range.end == UINT32_MAX) allSourcesKnown = false;
+      }
+      const bool isRtl = block->getBlockStyle().isRtl;
+      if (allSourcesKnown) {
+        std::sort(order.begin(), order.end(), [block, isRtl](const uint16_t a, const uint16_t b) {
+          const uint32_t sa = block->wordSourceRange(a).start;
+          const uint32_t sb = block->wordSourceRange(b).start;
+          if (sa == sb) return isRtl ? a > b : a < b;
+          return sa < sb;
+        });
+      } else if (isRtl) {
+        std::reverse(order.begin(), order.end());
+      }
+
+      for (const uint16_t w : order) {
+        if (block->wordStartsParagraph(w)) paragraphStartPending = true;
+        const char* raw = block->wordText(w);
+        size_t len = block->wordTextLen(w);
+        if (len >= 3 && clippingText::hasEmSpacePrefix(raw)) {
+          raw += 3;
+          len -= 3;
+        }
+        if (len == 0 || !clippingText::hasVisibleText(raw)) continue;
+
+        const bool hasDiscHyphen = block->wordHasDiscretionaryHyphen(w);
+        std::string_view token(raw, len);
+        if (hasDiscHyphen && !token.empty() && token.back() == '-') {
+          token.remove_suffix(1);
+        }
+        const auto range = block->wordSourceRange(w);
+        if (token.empty()) {
+          prevEndOffset = range.end;
+          prevDiscretionaryHyphen = hasDiscHyphen;
+          continue;
+        }
+
+        if (!out.empty()) {
+          char sep = '\0';
+          if (paragraphStartPending) {
+            sep = '\n';
+          } else if (!prevDiscretionaryHyphen) {
+            const bool sourceKnown = prevEndOffset != UINT32_MAX && range.start != UINT32_MAX;
+            if (!sourceKnown || range.start > prevEndOffset) sep = ' ';
+          }
+          if (sep != '\0') {
+            if (out.size() + 1 > maxBytes) return out;
+            out.push_back(sep);
+          }
+        }
+        paragraphStartPending = false;
+        prevEndOffset = range.end;
+        prevDiscretionaryHyphen = hasDiscHyphen;
+
+        if (out.size() + token.size() > maxBytes) {
+          const size_t rem = maxBytes - out.size();
+          const size_t safe = static_cast<size_t>(utf8SafeTruncateBuffer(token.data(), static_cast<int>(rem)));
+          out.append(token.data(), safe);
+          return out;
+        }
+        out.append(token.data(), token.size());
+      }
+    }
+  }
+  return out;
 }
