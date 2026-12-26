@@ -359,37 +359,23 @@ inline void buildFontOptions(SettingInfo& s, const SdCardFontRegistry* registry)
 // nullptr for entries without a key (actions). The visited entry is valid only
 // during the callback; move from it to keep it.
 template <typename Wants, typename Visit>
-void forEachSetting(const SdCardFontRegistry* registry, const std::vector<DictionaryEntry>* dictionaries, Wants wants,
-                    Visit visit) {
-  bool dictionaryPending = dictionaries && !dictionaries->empty();
-  const auto visitDictionary = [&] {
-    dictionaryPending = false;
-    if (!wants(DICTIONARY_SETTING_KEY)) return;
-    SettingInfo s = buildDictionarySetting(*dictionaries);
-    visit(s);
-  };
+void forEachSetting(const SdCardFontRegistry* registry, const bool hasDictionaries, Wants wants, Visit visit) {
   auto each = [&](SettingInfo& s) {
     if (isHiddenOnDevice(s)) return;
-    if (s.valuePtr == &CrossPointSettings::vocabularyHistoryEnabled) {
-      if (!dictionaryPending) return;
-      visitDictionary();
-    }
-    if (dictionaryPending && s.category == StrId::STR_CAT_CONTROLS) visitDictionary();
+    if (s.valuePtr == &CrossPointSettings::vocabularyHistoryEnabled && !hasDictionaries) return;
     if (!wants(s.key)) return;
     buildFontOptions(s, registry);
     visit(s);
   };
   forEachBaseSetting(each);
-  if (dictionaryPending) visitDictionary();
 }
 
 // UI callers own the list for runtime filtering and font/dictionary options.
 inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry = nullptr,
-                                                const std::vector<DictionaryEntry>* dictionaries = nullptr) {
+                                                const bool hasDictionaries = false) {
   std::vector<SettingInfo> v;
-  // Room for every base entry and the dictionary, so the list never reallocates.
-  v.reserve(countBaseSettings() + (dictionaries && !dictionaries->empty() ? 1 : 0));
+  v.reserve(countBaseSettings());
   forEachSetting(
-      registry, dictionaries, [](const char*) { return true; }, [&v](SettingInfo& s) { v.push_back(std::move(s)); });
+      registry, hasDictionaries, [](const char*) { return true; }, [&v](SettingInfo& s) { v.push_back(std::move(s)); });
   return v;
 }

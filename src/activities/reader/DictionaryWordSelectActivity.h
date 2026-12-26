@@ -10,10 +10,9 @@
 #include "util/Dictionary.h"
 #include "vocabulary/VocabularyStore.h"
 
-// Controller for dictionary lookup: renders the background page, runs the
-// lookup against the active StarDict dictionary, and either opens
-// DictionaryDefinitionActivity or displays a status popup (Looking up,
-// Indexing, Not found, Error).
+// Controller for multi-dictionary lookup: renders the background page, probes
+// installed local StarDict dictionaries without inflating definitions, inflates
+// only the first matching dictionary, and opens DictionaryDefinitionActivity.
 class DictionaryWordSelectActivity final : public Activity {
  public:
   explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -44,9 +43,6 @@ class DictionaryWordSelectActivity final : public Activity {
   VocabularyContext vocabulary;
   bool lookupPending = false;
   Dictionary dict;
-  bool dictOpenAttempted = false;
-  bool dictOpenOk = false;
-  bool dictNeedsIndex = false;
 
   Popup popup = Popup::None;
   StrId popupMsg = StrId::STR_DICT_NOT_FOUND;

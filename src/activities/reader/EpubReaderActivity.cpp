@@ -67,6 +67,7 @@
 #include "sync/SyncEngine.h"
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
+#include "util/DictionaryRegistry.h"
 #include "util/ScreenshotUtil.h"
 
 namespace {
@@ -297,6 +298,7 @@ bool EpubReaderActivity::loadBook() {
   }
   epub = std::move(loadedEpub);
   vocabularyMetadata.reset();
+  hasDictionaries = DictionaryRegistry::hasEnabledDictionary();
 #if CROSSPOINT_VECTOR_FONTS
   bookFontSystem.open(epub, renderer);
 #endif
@@ -389,11 +391,16 @@ void EpubReaderActivity::openReaderMenu() {
   // pagination buffers; chapterPosition() covers that with the cached position.
   const ChapterPosition position = chapterPosition();
   const int bookProgressPercent = bookPercentFor(position);
+  hasDictionaries = DictionaryRegistry::hasEnabledDictionary();
 
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
-                             !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
+                             bookProgressPercent, SETTINGS.orientation,
+                             EpubReaderMenuActivity::MenuAvailability{.hasFootnotes = !currentPageFootnotes.empty(),
+                                                                      .hasBookmarks = !cachedBookmarks.empty(),
+                                                                      .hasClippings = CLIPPINGS.hasClippings(),
+                                                                      .hasDictionaries = hasDictionaries},
+                             selectedMenuAction),
                          [this](const ActivityResult& result) {
                            const auto& menu = std::get<MenuResult>(result.data);
 
@@ -563,13 +570,16 @@ void EpubReaderActivity::idlePrewarmTick() {
 }
 
 void EpubReaderActivity::openDictionaryWordSelect() {
-  if (SETTINGS.dictionaryName[0] == '\0') {
+  if (!hasDictionaries && !DictionaryRegistry::hasEnabledDictionary()) {
     pendingLookupSelection = {};
+    dictionaryMessage =
+        DictionaryRegistry::hasAnyDictionary() ? StrId::STR_DICT_NONE_ENABLED : StrId::STR_DICT_NONE_INSTALLED;
     showDictionaryMessage = true;
     dictionaryMessageTime = millis();
     requestUpdate();
     return;
   }
+  hasDictionaries = true;
   startClipSelection(-1, -1, ClipSelectionActivity::Mode::Lookup);
 }
 
@@ -678,6 +688,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       vocabulary.title = std::move(bookTitle);
       vocabulary.author = std::move(author);
       vocabulary.chapter = std::move(chapter);
+      vocabulary.language = epub->getLanguage();
       vocabulary.page = startPage + 1;
       vocabulary.spine = spineIndex;
       vocabulary.startOffset = clipping.startOffset;
@@ -2135,7 +2146,7 @@ void EpubReaderActivity::renderBook() {
   }
 
   if (showDictionaryMessage) {
-    GUI.drawPopup(renderer, tr(STR_DICT_NO_DICT_SET));
+    GUI.drawPopup(renderer, I18N.get(dictionaryMessage));
   }
 
   // Glyphs of a damaged .cpfont draw as blanks; say why, once per loaded font.
@@ -3477,8 +3488,11 @@ void EpubReaderActivity::applyReaderTextSettings() {
 // two entries that have their own tool (chapters -> Contents, text -> Text).
 void EpubReaderActivity::buildMoreActions() {
   using MA = EpubReaderMenuActivity::MenuAction;
-  EpubReaderMenuActivity::buildMenuItems(moreItems, !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
-                                         CLIPPINGS.hasClippings());
+  hasDictionaries = DictionaryRegistry::hasEnabledDictionary();
+  EpubReaderMenuActivity::buildMenuItems(moreItems, {.hasFootnotes = !currentPageFootnotes.empty(),
+                                                     .hasBookmarks = !cachedBookmarks.empty(),
+                                                     .hasClippings = CLIPPINGS.hasClippings(),
+                                                     .hasDictionaries = hasDictionaries});
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),
                                  [](const auto& item) {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;

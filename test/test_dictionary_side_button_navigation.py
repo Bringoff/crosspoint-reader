@@ -38,6 +38,7 @@ struct HalGPIO {
   bool wasReleased(uint8_t button) const { return releaseEdge && pressed == button; }
   bool isPressed(uint8_t button) const { return held && pressed == button; }
   bool isPowerButtonPhysicallyPressed() const { return isPressed(BTN_POWER); }
+  unsigned long getHeldTime() const { return heldMs; }
 };
 """
 
@@ -74,8 +75,13 @@ namespace ReaderUtils {
 }
 bool MappedInputManager::wasPressed(Button button) const { return mapButton(button, &HalGPIO::wasPressed); }
 bool MappedInputManager::wasReleased(Button button) const { return mapButton(button, &HalGPIO::wasReleased); }
+bool MappedInputManager::wasLongPressed(Button button, unsigned long thresholdMs) const {
+  return isPressed(button) && getHeldTime() >= thresholdMs;
+}
 bool MappedInputManager::isPressed(Button button) const { return mapButton(button, &HalGPIO::isPressed); }
 unsigned long MappedInputManager::getHeldTime() const { return gpio.heldMs; }
+
+constexpr unsigned long DICT_HOLD_MS = 500;
 
 struct DictionaryProbe {
   struct Selection { bool valid = true; };
@@ -87,9 +93,18 @@ struct DictionaryProbe {
   MappedInputManager& mappedInput;
   ButtonNavigator buttonNavigator;
   int updates = 0;
+  bool multiDict = false;
+  int dictDelta = 0;
+  int stepDelta = 0;
 
   explicit DictionaryProbe(MappedInputManager& input) : mappedInput(input) {}
   void requestUpdate() { ++updates; }
+  bool hasMultipleDictionaries() const { return multiDict; }
+  bool switchDictionary(int delta, bool) {
+    dictDelta += delta;
+    return true;
+  }
+  void stepPageOrDictionary(int delta) { stepDelta += delta; }
   void navigate() {
     auto currentPage = std::atomic_ref(content.currentPage);
 """ + navigation + r"""
@@ -185,6 +200,25 @@ int main() {
               boundary.navigate();
               assert(boundary.content.currentPage == atEdge);
               assert(boundary.updates == 0);
+
+              // Multi-dictionary mode: short release steps page/dictionary, hold jumps dictionary directly.
+              DictionaryProbe multiStep(input);
+              multiStep.multiDict = true;
+              gpio.pressEdge = false;
+              gpio.held = false;
+              gpio.releaseEdge = true;
+              gpio.heldMs = 100;
+              multiStep.navigate();
+              assert(multiStep.stepDelta == delta && multiStep.dictDelta == 0);
+
+              DictionaryProbe multiHold(input);
+              multiHold.multiDict = true;
+              gpio.pressEdge = false;
+              gpio.releaseEdge = false;
+              gpio.held = true;
+              gpio.heldMs = 500;
+              multiHold.navigate();
+              assert(multiHold.dictDelta == delta && multiHold.stepDelta == 0);
               ++checks;
             }
           }

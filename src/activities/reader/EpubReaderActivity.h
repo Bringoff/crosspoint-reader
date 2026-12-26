@@ -53,6 +53,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool automaticPageTurnActive = false;
   bool showBookmarkMessage = false;
   bool showDictionaryMessage = false;
+  StrId dictionaryMessage = StrId::STR_DICT_NONE_INSTALLED;
   unsigned long dictionaryMessageTime = 0UL;
   bool showFontDamagedMessage = false;
   unsigned long fontDamagedMessageTime = 0UL;
@@ -140,6 +141,7 @@ class EpubReaderActivity final : public ReaderActivity {
   int autoTurnOption = 0;  // current auto page-turn rate index (More panel)
   std::vector<EpubReaderMenuActivity::MenuItem> moreItems;
   EpubReaderMenuActivity::MenuAction selectedMenuAction = EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER;
+  bool hasDictionaries = false;
 
   // Footnote support
   std::vector<FootnoteEntry> currentPageFootnotes;

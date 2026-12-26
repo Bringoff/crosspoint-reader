@@ -93,8 +93,11 @@ class Dictionary {
 
   // Resolve the dictionary folder and validate its files. Rejects
   // dictionaries with 64-bit index offsets (idxoffsetbits=64 in .ifo).
-  bool open(const char* folderName);
+  // Optional bookLanguage selects language-specific inflection rules.
+  bool open(const char* folderName, const char* bookLanguage = nullptr);
   bool isOpen() const { return !basePath.empty(); }
+  const std::string& displayName() const { return bookName; }
+  const std::string& folderName() const { return openedFolderName; }
 
   // True when the .qidx sidecar (or the .sidx sidecar of a present .syn) is
   // missing or stale — call buildIndex() first so the UI can show an
@@ -132,6 +135,10 @@ class Dictionary {
   // distinguish a genuine miss from a decompression / low-memory / read failure.
   bool lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
               LookupResult* outResult = nullptr);
+
+  // Index-only probe: checks exact match, synonyms, Unicode lowercase, and
+  // multi-language inflection variants without inflating .dict/.dict.dz data.
+  bool probe(const char* word, std::string& matchedHeadwordOut, LookupResult* outResult = nullptr);
 
   // Reload the exact entry, including synonym targets with duplicate headwords.
   // With exceedsLimit, enforce the combined-output cap and report a size rejection separately from IO failure.
@@ -233,7 +240,10 @@ class Dictionary {
   // buildIndex() so each sidecar is rebuilt only when actually stale.
   static bool sidecarIsStale(const std::string& sourcePath, const std::string& sidecarPath, uint32_t magic);
 
-  static void stemVariants(const std::string& word, std::vector<std::string>& out);
+  bool findEntries(const char* word, std::string& matchedHeadwordOut, bool& fromSynonymsOut, LookupResult* outResult);
+
+  static void stemVariants(const std::string& word, std::vector<std::string>& out, const char* bookLanguage = nullptr,
+                           const char* dictFolder = nullptr);
   // The word with Latin, Greek and Cyrillic capitals in lowercase.
   static std::string lowerCased(const std::string& word);
 
@@ -243,6 +253,9 @@ class Dictionary {
   static int readWordInto(HalFile& file, char* buf, size_t bufSize);
 
   std::string basePath;  // "/dictionaries/<folder>/<stem>", empty when not open
+  std::string openedFolderName;
+  std::string bookName;
+  std::string bookLanguage;
   bool hasPlainDict = false;
   bool hasSyn = false;  // a <stem>.syn synonym index exists next to the .idx
   bool htmlDefinitions = false;

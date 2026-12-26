@@ -13,6 +13,7 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 #include "util/Dictionary.h"
+#include "vocabulary/VocabularyStore.h"
 
 // Paged viewer for one dictionary definition. HTML definitions are laid out
 // through the EPUB chapter parser into styled Pages; anything else (plain
@@ -20,6 +21,11 @@
 // page renders spans of the original string, so no per-line copies are held.
 class DictionaryDefinitionActivity final : public Activity {
  public:
+  struct DictHit {
+    std::string folderName;
+    std::string displayName;
+  };
+
   explicit DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string headword,
                                         std::string definition, bool htmlDefinition = false)
       : Activity("DictionaryDefinition", renderer, mappedInput),
@@ -27,6 +33,8 @@ class DictionaryDefinitionActivity final : public Activity {
         htmlDefinition(htmlDefinition) {}
 
   bool enableLookup(Dictionary& dictionary, std::string&& query);
+  bool enableLookup(Dictionary& dictionary, std::string&& query, std::vector<DictHit>&& catalog,
+                    std::vector<DictHit>&& hits, size_t activeHitIndex, VocabularyContext&& vocabulary);
 
   void onEnter() override;
   void onExit() override;
@@ -44,12 +52,21 @@ class DictionaryDefinitionActivity final : public Activity {
     bool bold;
   };
 
-  // Usable body-text area between the header and the button hints.
+  // Usable body-text area between the header/dictionary bar and the button hints.
   struct BodyArea {
     int x;
     int y;
     int width;
     int height;
+  };
+
+  struct TouchRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool contains(int px, int py) const { return w > 0 && h > 0 && px >= x && px < x + w && py >= y && py < y + h; }
+    void clear() { x = y = w = h = 0; }
   };
 
   BodyArea bodyArea() const;
@@ -75,6 +92,7 @@ class DictionaryDefinitionActivity final : public Activity {
   // Replay the original query: the displayed headword may be a stem or synonym.
   struct HistoryEntry {
     std::string query;
+    std::string dictFolder;
     int page = 0;
     int selectionPage = 0;
     ClipSelectionActivity::Selection selection;
@@ -89,6 +107,10 @@ class DictionaryDefinitionActivity final : public Activity {
     std::string query;
     std::string pendingWord;
     std::vector<std::unique_ptr<Page>> selectionPages;
+    std::vector<DictHit> catalog;
+    std::vector<DictHit> hits;
+    size_t currentHit = 0;
+    VocabularyContext vocabulary;
   };
 
   bool prepareDefinition(Definition& next, bool forcePlain = false);
@@ -98,18 +120,27 @@ class DictionaryDefinitionActivity final : public Activity {
   bool reserveLines(Definition& next, size_t count);
   int measureSpan(int fontId, const char* text, size_t len, EpdFontFamily::Style family = EpdFontFamily::REGULAR) const;
   void drawBody(int fontId, int x, int startY, int currentPage) const;
+  void drawDictionaryBar(int x, int y, int width, int height);
   void startSelection(int x = -1, int y = -1);
   bool buildPlainSelectionPages();
   void navigateDefinition(bool back);
+  bool switchDictionary(int delta, bool atLastPage);
+  bool hasMultipleDictionaries() const { return lookup && lookup->hits.size() > 1; }
+  const char* activeDictionaryName() const;
+  bool probeAllDictionaries(const char* word, std::vector<DictHit>& outHits, Dictionary::LookupResult& firstError);
   bool restoreCurrentDefinition(bool styled);
   void showMessage(StrId message);
+  bool stepPageOrDictionary(int delta);
 
   Definition content;
-  const bool htmlDefinition;
+  bool htmlDefinition;
   std::unique_ptr<LookupState> lookup;
   StrId message = StrId::STR_DICT_NOT_FOUND;
   unsigned long messageTime = 0;
   bool messageVisible = false;
   bool initialLayoutFailed = false;
   ButtonNavigator buttonNavigator;
+  TouchRect dictBarRect;
+  TouchRect prevDictRect;
+  TouchRect nextDictRect;
 };

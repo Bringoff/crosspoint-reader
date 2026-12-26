@@ -6,15 +6,46 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <vector>
+
 #include "CrossPointSettings.h"
 #include "DictionaryDefinitionActivity.h"
 #include "components/UITheme.h"
+#include "util/DictionaryRegistry.h"
+#include "util/TaskWatchdog.h"
 
 namespace {
 
 constexpr unsigned long POPUP_DURATION_MS = 1500;
 
 void indexBuildYield(void*) { vTaskDelay(1); }
+
+StrId messageForLookupFailure(const Dictionary::LookupResult result) {
+  switch (result) {
+    case Dictionary::LookupResult::Decompress:
+      return StrId::STR_DICT_DECOMPRESS_ERROR;
+    case Dictionary::LookupResult::LowMemory:
+      return StrId::STR_DICT_LOW_MEMORY;
+    case Dictionary::LookupResult::ReadError:
+      return StrId::STR_DICT_READ_FAILED;
+    case Dictionary::LookupResult::Found:
+    case Dictionary::LookupResult::NotFound:
+      return StrId::STR_DICT_NOT_FOUND;
+  }
+  return StrId::STR_DICT_NOT_FOUND;
+}
+
+StrId messageForIndexFailure(const Dictionary::IndexResult result) {
+  switch (result) {
+    case Dictionary::IndexResult::LowMemory:
+      return StrId::STR_DICT_LOW_MEMORY;
+    case Dictionary::IndexResult::ReadError:
+      return StrId::STR_DICT_READ_FAILED;
+    case Dictionary::IndexResult::Ok:
+      return StrId::STR_DICT_ERROR;
+  }
+  return StrId::STR_DICT_ERROR;
+}
 
 }  // namespace
 
@@ -33,31 +64,103 @@ void DictionaryWordSelectActivity::performLookup() {
     popupMsg = StrId::STR_DICT_LOOKING_UP;
     popup = Popup::Busy;
   }
-  if (!dictOpenAttempted) {
-    dictOpenAttempted = true;
-    dictOpenOk = dict.open(SETTINGS.dictionaryName);
-    // needsIndex() opens and validates the .qidx sidecar, so ask it once per
-    // open rather than once per word: the answer only changes when we build
-    // the sidecar ourselves, which is handled below.
-    dictNeedsIndex = dictOpenOk && dict.needsIndex();
-  }
-  {
-    RenderLock lock;
-    popupMsg = dictNeedsIndex ? StrId::STR_DICT_INDEXING : StrId::STR_DICT_LOOKING_UP;
-  }
-  requestUpdateAndWait();  // paint the page + busy popup before blocking on SD
+  requestUpdateAndWait();
 
-  bool ok = dictOpenOk;
-  Dictionary::IndexResult indexResult = Dictionary::IndexResult::Ok;
-  if (ok && dictNeedsIndex) {
-    ok = dict.buildIndex(&indexBuildYield, nullptr, &indexResult);
-    dictNeedsIndex = !ok;  // a successful build leaves the sidecar fresh; a failed one retries
+  std::vector<DictionaryEntry> discovered;
+  DictionaryRegistry::orderedForLookup(SETTINGS.dictionaryName, vocabulary.language.c_str(), discovered);
+  if (discovered.empty()) {
+    popup = Popup::Error;
+    popupMsg = DictionaryRegistry::hasAnyDictionary() ? StrId::STR_DICT_NONE_ENABLED : StrId::STR_DICT_NONE_INSTALLED;
+    popupTime = millis();
+    requestUpdate();
+    return;
   }
 
+  // Index-only probe across all local dictionaries, reusing a single Dictionary
+  // object so zero .dict/.dict.dz payloads coexist in RAM during discovery.
+  // Only entries that open and index cleanly are passed down to nested lookups,
+  // carrying their catalog-wide disambiguated displayName from DictionaryRegistry.
+  std::vector<DictionaryDefinitionActivity::DictHit> indexedCatalog;
+  indexedCatalog.reserve(discovered.size());
+  std::vector<DictionaryDefinitionActivity::DictHit> hits;
+  hits.reserve(discovered.size());
+  bool anyOpened = false;
+  Dictionary::IndexResult firstIndexError = Dictionary::IndexResult::Ok;
+  Dictionary::LookupResult firstLookupError = Dictionary::LookupResult::NotFound;
+
+  std::string probedHeadword;
+  for (const auto& entry : discovered) {
+    resetTaskWatchdogIfSubscribed();
+    vTaskDelay(1);
+    const std::string& folder = entry.name;
+    if (!dict.open(folder.c_str(), vocabulary.language.c_str())) continue;
+    if (dict.needsIndex()) {
+      {
+        RenderLock lock;
+        popupMsg = StrId::STR_DICT_INDEXING;
+        popup = Popup::Busy;
+      }
+      requestUpdateAndWait();
+      Dictionary::IndexResult indexResult = Dictionary::IndexResult::Ok;
+      if (!dict.buildIndex(&indexBuildYield, nullptr, &indexResult)) {
+        if (firstIndexError == Dictionary::IndexResult::Ok) firstIndexError = indexResult;
+        continue;
+      }
+      {
+        RenderLock lock;
+        popupMsg = StrId::STR_DICT_LOOKING_UP;
+        popup = Popup::Busy;
+      }
+      requestUpdateAndWait();
+    }
+    anyOpened = true;
+    const std::string& displayName = entry.displayName.empty() ? dict.displayName() : entry.displayName;
+    indexedCatalog.push_back({folder, displayName});
+    Dictionary::LookupResult probeResult = Dictionary::LookupResult::NotFound;
+    if (dict.probe(lookupText.c_str(), probedHeadword, &probeResult)) {
+      hits.push_back({folder, displayName});
+    } else if (probeResult != Dictionary::LookupResult::NotFound &&
+               firstLookupError == Dictionary::LookupResult::NotFound) {
+      firstLookupError = probeResult;
+    }
+  }
+
+  if (hits.empty()) {
+    if (!anyOpened) {
+      popup = Popup::Error;
+      popupMsg = messageForIndexFailure(firstIndexError);
+    } else if (firstLookupError != Dictionary::LookupResult::NotFound) {
+      popup = Popup::Error;
+      popupMsg = messageForLookupFailure(firstLookupError);
+    } else {
+      popup = Popup::NotFound;
+      popupMsg = StrId::STR_DICT_NOT_FOUND;
+    }
+    popupTime = millis();
+    requestUpdate();
+    return;
+  }
+
+  // Inflate ONLY the first matching dictionary into RAM.
   std::string definition;
   std::string headword;
   Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
-  const bool found = ok && dict.lookup(lookupText.c_str(), definition, headword, &result);
+  size_t activeHitIndex = 0;
+  bool found = false;
+  for (size_t i = 0; i < hits.size(); ++i) {
+    if (dict.folderName() != hits[i].folderName &&
+        !dict.open(hits[i].folderName.c_str(), vocabulary.language.c_str())) {
+      continue;
+    }
+    if (dict.lookup(lookupText.c_str(), definition, headword, &result)) {
+      activeHitIndex = i;
+      found = true;
+      break;
+    }
+    if (result != Dictionary::LookupResult::NotFound && firstLookupError == Dictionary::LookupResult::NotFound) {
+      firstLookupError = result;
+    }
+  }
 
   if (found) {
     {
@@ -71,7 +174,8 @@ void DictionaryWordSelectActivity::performLookup() {
     }
     auto activity = makeUniqueNoThrow<DictionaryDefinitionActivity>(renderer, mappedInput, std::move(headword),
                                                                     std::move(definition), dict.definitionsAreHtml());
-    if (!activity || !activity->enableLookup(dict, std::move(lookupText))) {
+    if (!activity || !activity->enableLookup(dict, std::move(lookupText), std::move(indexedCatalog), std::move(hits),
+                                             activeHitIndex, std::move(vocabulary))) {
       LOG_ERR("DICT", "OOM: definition activity");
       popup = Popup::Error;
       popupMsg = StrId::STR_DICT_LOW_MEMORY;
@@ -85,46 +189,10 @@ void DictionaryWordSelectActivity::performLookup() {
     });
     return;
   }
-  // Name the failure: a genuine miss is "Not found"; a word that WAS found but
-  // couldn't be read is a real error — and we distinguish decompression from a
-  // low-memory allocation from a generic read error.
-  if (!ok) {
-    popup = Popup::Error;
-    // An index build allocates a scan buffer, so it fails the same way lookups
-    // do on a fragmented heap — name that rather than a generic error.
-    switch (indexResult) {
-      case Dictionary::IndexResult::LowMemory:
-        popupMsg = StrId::STR_DICT_LOW_MEMORY;
-        break;
-      case Dictionary::IndexResult::ReadError:
-        popupMsg = StrId::STR_DICT_READ_FAILED;
-        break;
-      case Dictionary::IndexResult::Ok:
-      default:
-        popupMsg = StrId::STR_DICT_ERROR;  // dict.open() failed, not the index
-        break;
-    }
-  } else {
-    switch (result) {
-      case Dictionary::LookupResult::Decompress:
-        popup = Popup::Error;
-        popupMsg = StrId::STR_DICT_DECOMPRESS_ERROR;
-        break;
-      case Dictionary::LookupResult::LowMemory:
-        popup = Popup::Error;
-        popupMsg = StrId::STR_DICT_LOW_MEMORY;
-        break;
-      case Dictionary::LookupResult::ReadError:
-        popup = Popup::Error;
-        popupMsg = StrId::STR_DICT_READ_FAILED;
-        break;
-      case Dictionary::LookupResult::NotFound:
-      default:
-        popup = Popup::NotFound;
-        popupMsg = StrId::STR_DICT_NOT_FOUND;
-        break;
-    }
-  }
+
+  const auto failure = result != Dictionary::LookupResult::NotFound ? result : firstLookupError;
+  popup = failure == Dictionary::LookupResult::NotFound ? Popup::NotFound : Popup::Error;
+  popupMsg = messageForLookupFailure(failure);
   popupTime = millis();
   requestUpdate();
 }

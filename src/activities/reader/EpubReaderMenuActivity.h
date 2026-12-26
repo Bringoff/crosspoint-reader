@@ -38,13 +38,20 @@ class EpubReaderMenuActivity final : public UiListActivity {
     StrId labelId;
   };
 
+  struct MenuAvailability {
+    bool hasFootnotes = false;
+    bool hasBookmarks = false;
+    bool hasClippings = false;
+    bool hasDictionaries = false;
+  };
+
   static void toggleBluetooth();
-  static void buildMenuItems(std::vector<MenuItem>& items, bool hasFootnotes, bool hasBookmarks, bool hasClippings);
+  static void buildMenuItems(std::vector<MenuItem>& items, const MenuAvailability& availability);
 
   explicit EpubReaderMenuActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title,
                                   const int currentPage, const int totalPages, const int bookProgressPercent,
-                                  const uint8_t currentOrientation, const bool hasFootnotes, bool hasBookmarks,
-                                  bool hasClippings, MenuAction& selectedAction);
+                                  const uint8_t currentOrientation, const MenuAvailability& availability,
+                                  MenuAction& selectedAction);
 
   void onEnter() override;
   void onExit() override;

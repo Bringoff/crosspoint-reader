@@ -300,6 +300,9 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
         {"/api/wifi", HTTP_GET, [](S& s) { s.handleGetWifiNetworks(); }, nullptr},
         {"/api/wifi", HTTP_POST, [](S& s) { s.handlePostWifiNetwork(); }, nullptr},
         {"/api/wifi/delete", HTTP_POST, [](S& s) { s.handleDeleteWifiNetwork(); }, nullptr},
+
+        {"/api/dictionaries", HTTP_GET, [](S& s) { s.handleGetDictionaries(); }, nullptr},
+        {"/api/dictionaries", HTTP_POST, [](S& s) { s.handlePostDictionaries(); }, nullptr},
     };
     for (const Route& route : ROUTES) {
       if (route.method == method && uri == route.path) return &route;
@@ -1491,8 +1494,7 @@ void CrossPointWebServer::handleGetSettings() const {
   // Pass the SD font registry so the fontFamily setting's enumStringValues
   // includes SD-resident families — otherwise the web API only exposes the
   // three built-in fonts.
-  std::vector<DictionaryEntry> dictionaries;
-  DictionaryRegistry::discover(dictionaries);
+  const bool hasDictionaries = DictionaryRegistry::hasAnyDictionary();
   // ?keys=a,b returns only those settings, so a plugin need not read the whole list.
   const String keys = server->arg("keys");
   const auto wants = [&keys](const char* key) { return key && (keys.isEmpty() || listContainsKey(keys, key)); };
@@ -1506,7 +1508,7 @@ void CrossPointWebServer::handleGetSettings() const {
 
   // One entry at a time: building the whole list first can exhaust the heap
   // right after a plugin relay.
-  forEachSetting(&sdFontSystem.registry(), &dictionaries, wants, [&](const SettingInfo& s) {
+  forEachSetting(&sdFontSystem.registry(), hasDictionaries, wants, [&](const SettingInfo& s) {
     if (s.webHidden) return;
 
     doc.clear();
@@ -1597,9 +1599,8 @@ void CrossPointWebServer::handlePostSettings() {
   JsonDocument doc;
   if (!readJsonBody(doc, ErrorFormat::Text)) return;
 
-  std::vector<DictionaryEntry> dictionaries;
-  DictionaryRegistry::discover(dictionaries);
-  const auto& settings = getSettingsList(&sdFontSystem.registry(), &dictionaries);
+  const bool hasDictionaries = DictionaryRegistry::hasAnyDictionary();
+  const auto& settings = getSettingsList(&sdFontSystem.registry(), hasDictionaries);
 
   // Checked before any setting changes: the copy into a fixed buffer would silently cut a
   // long value, or one with an embedded NUL.
@@ -3390,4 +3391,55 @@ void CrossPointWebServer::handleFontDelete() {
     server->send(500, "application/json", "{\"error\":\"Delete failed\"}");
     LOG_ERR("WEB", "Failed to delete font family: %s", familyName);
   }
+}
+
+void CrossPointWebServer::handleGetDictionaries() const {
+  std::vector<ConfiguredDictionary> items;
+  DictionaryRegistry::loadConfigured(SETTINGS.dictionaryName, items, /*includeDisplayNames=*/true);
+
+  ChunkedReply reply(*server);
+  if (!reply.begin()) return;
+  reply.write("[");
+  JsonDocument doc;
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i > 0) reply.write(",");
+    doc.clear();
+    doc["name"] = items[i].name;
+    doc["displayName"] = items[i].displayName;
+    doc["enabled"] = items[i].enabled;
+    serializeJson(doc, reply);
+    yield();
+    resetTaskWatchdogIfSubscribed();
+  }
+  reply.write("]");
+  reply.end();
+}
+
+void CrossPointWebServer::handlePostDictionaries() {
+  JsonDocument doc;
+  if (!readJsonBody(doc, ErrorFormat::Text)) return;
+  if (!doc.is<JsonArray>()) {
+    server->send(400, "text/plain", "Expected JSON array");
+    return;
+  }
+
+  std::vector<ConfiguredDictionary> updated;
+  const JsonArray arr = doc.as<JsonArray>();
+  updated.reserve(std::min<size_t>(arr.size(), DictionaryRegistry::MAX_CONFIGURED));
+  for (JsonVariant v : arr) {
+    if (updated.size() >= DictionaryRegistry::MAX_CONFIGURED) break;
+    if (!v.is<JsonObject>()) continue;
+    const char* name = v["name"] | "";
+    if (name[0] == '\0' || strlen(name) >= DictionaryRegistry::MAX_NAME_BYTES) continue;
+    ConfiguredDictionary entry;
+    entry.name = name;
+    entry.enabled = v["enabled"] | true;
+    updated.push_back(std::move(entry));
+  }
+
+  if (!DictionaryRegistry::saveConfigured(updated)) {
+    server->send(500, "text/plain", "Failed to save dictionaries");
+    return;
+  }
+  server->send(200, "text/plain", "Dictionaries saved");
 }

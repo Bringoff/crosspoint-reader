@@ -32,13 +32,14 @@ methods = "\n".join(block(viewer, signature) for signature in (
     "bool DictionaryDefinitionActivity::wrapText",
     "bool DictionaryDefinitionActivity::prepareFont",
     "void DictionaryDefinitionActivity::showMessage",
+    "bool DictionaryDefinitionActivity::probeAllDictionaries",
     "bool DictionaryDefinitionActivity::restoreCurrentDefinition",
     "void DictionaryDefinitionActivity::navigateDefinition",
     "bool DictionaryDefinitionActivity::buildPlainSelectionPages",
     "void DictionaryDefinitionActivity::startSelection",
 ))
 structs = "\n".join(block(header, f"struct {name} {{", True) for name in (
-    "Line", "BodyArea", "Definition", "HistoryEntry", "LookupState"
+    "DictHit", "Line", "BodyArea", "Definition", "HistoryEntry", "LookupState"
 ))
 location = block((ROOT / "src/util/Dictionary.h").read_text(), "struct DictLocation {", True)
 entry = block((ROOT / "src/util/Dictionary.h").read_text(), "struct DictEntry {", True)
@@ -52,7 +53,7 @@ constants = viewer.split("namespace {", 1)[1].split("}  // namespace", 1)[0]
 constants = re.sub(r"^constexpr ", "[[maybe_unused]] constexpr ", constants, flags=re.MULTILINE)
 viewer_loop = block(viewer, "void DictionaryDefinitionActivity::loop()")
 back_handler = viewer_loop.split("  int sx = 0;", 1)[1].split(
-    "  if (lookup && mappedInput.wasReleased(MappedInputManager::Button::Confirm))", 1
+    "  if (lookup && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm", 1
 )[0]
 back_handler = "  int sx = 0;" + back_handler
 lookup_source = (ROOT / "src/activities/reader/DictionaryWordSelectActivity.cpp").read_text()
@@ -81,6 +82,7 @@ harness = r'''
 #include <Memory.h>
 #include "activities/ActivityResult.h"
 #include "components/HeaderBackTapTarget.h"
+#include "vocabulary/VocabularyStore.h"
 #define LOG_ERR(...) ((void)0)
 template<typename... Args> void logDebug(Args&&...) {}
 #define LOG_DBG(...) logDebug(__VA_ARGS__)
@@ -191,6 +193,24 @@ struct Dictionary {
     text = entries.at(location.offset);
     return true;
   }
+  std::string openedFolder;
+  std::string dictName;
+  bool htmlDefs = false;
+  bool open(const char* folder, const char* = nullptr) {
+    openedFolder = folder ? folder : "";
+    dictName = openedFolder;
+    return true;
+  }
+  const std::string& folderName() const { return openedFolder; }
+  const std::string& displayName() const { return dictName; }
+  bool definitionsAreHtml() const { return htmlDefs; }
+  bool needsIndex() { return false; }
+  bool probe(const char* word, std::string& headword, LookupResult* result) {
+    if (std::strcmp(word, "missing") == 0) { *result = LookupResult::NotFound; return false; }
+    headword = word;
+    *result = LookupResult::Found;
+    return true;
+  }
   bool lookup(const char* word, std::string& text, std::string& headword, LookupResult* result) {
     lastQuery = word;
     if (std::strcmp(word, "missing") == 0) { *result = LookupResult::NotFound; return false; }
@@ -256,6 +276,7 @@ struct DictionaryDefinitionActivity {
   bool prepareFont(std::string&, int);
   int measureSpan(int, const char*, size_t, EpdFontFamily::Style = EpdFontFamily::REGULAR) const;
   void showMessage(StrId);
+  bool probeAllDictionaries(const char*, std::vector<DictHit>&, Dictionary::LookupResult&);
   void navigateDefinition(bool);
   bool restoreCurrentDefinition(bool);
   bool buildPlainSelectionPages();
@@ -544,7 +565,8 @@ int main() {
 dictionary_source = (ROOT / "src/util/Dictionary.cpp").read_text()
 lookup_methods = "\n".join(block(dictionary_source, name) for name in (
     "std::string Dictionary::cleanWord", "void Dictionary::stemVariants",
-    "std::string Dictionary::lowerCased", "bool Dictionary::lookup"
+    "std::string Dictionary::lowerCased", "bool Dictionary::findEntries",
+    "bool Dictionary::probe", "bool Dictionary::lookup"
 ))
 lookup_harness = r'''
 #include <algorithm>
@@ -558,6 +580,7 @@ lookup_harness = r'''
 #include <vector>
 #include <CjkBreaks.h>
 #include <Utf8.h>
+#include "util/InflectionRules.h"
 #define LOG_ERR(...) ((void)0)
 #define LOG_INF(...) ((void)0)
 constexpr size_t DEFINITION_HEAP_HEADROOM_BYTES = 8192;
@@ -583,6 +606,8 @@ class Dictionary {
   static constexpr uint32_t MAX_DEFINITION_BYTES = 64 * 1024;
   bool hasSyn = false;
   bool htmlDefinitions = false;
+  std::string bookLanguage;
+  std::string openedFolderName;
   unsigned searches = 0;
   std::string searchedWord;
   std::unique_ptr<DictEntryList> entryList = std::make_unique<DictEntryList>();
@@ -599,8 +624,10 @@ class Dictionary {
   }
   bool readDefinition(DictLocation, std::string&, LookupResult*, bool = false, bool* = nullptr) { return false; }
   static std::string cleanWord(const char*);
-  static void stemVariants(const std::string&, std::vector<std::string>&);
+  static void stemVariants(const std::string&, std::vector<std::string>&, const char* = nullptr, const char* = nullptr);
   static std::string lowerCased(const std::string&);
+  bool findEntries(const char*, std::string&, bool&, LookupResult*);
+  bool probe(const char*, std::string&, LookupResult* = nullptr);
   bool lookup(const char*, std::string&, std::string&, LookupResult*);
 };
 ''' + lookup_methods + r'''
@@ -688,8 +715,10 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([str(path / "navigation")], check=True)
     (path / "lookup.cpp").write_text(lookup_harness)
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                    "-I", str(ROOT / "src"),
                     "-I", str(ROOT / "lib/Epub/Epub"), "-I", str(ROOT / "lib/Utf8"),
                     str(path / "lookup.cpp"),
+                    str(ROOT / "src/util/InflectionRules.cpp"),
                     str(ROOT / "lib/Utf8/Utf8.cpp"), str(ROOT / "lib/Epub/Epub/CjkBreaks.cpp"),
                     str(ROOT / "lib/Epub/Epub/hyphenation/HyphenationCommon.cpp"),
                     "-o", str(path / "lookup")], check=True)

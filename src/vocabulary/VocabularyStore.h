@@ -10,6 +10,7 @@ struct VocabularyContext {
   std::string series;
   std::optional<float> seriesIndex;
   std::string chapter;
+  std::string language;
   uint16_t page = 0;
   uint16_t spine = 0;
   uint32_t startOffset = UINT32_MAX;

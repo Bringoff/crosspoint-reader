@@ -15,6 +15,7 @@
 #include "../../lib/Epub/Epub/CjkBreaks.h"
 #include "DictZip.h"
 #include "DictionaryRegistry.h"
+#include "InflectionRules.h"
 #include "StringUtils.h"
 #include "TxtToHtml.h"
 
@@ -74,6 +75,7 @@ struct IfoFacts {
   bool offsets64 = false;        // idxoffsetbits=64 (unsupported)
   bool htmlDefinitions = false;  // sametypesequence=h or x (HTML or XDXF)
   bool inlineTypes = false;      // enabled by a readable .ifo without sametypesequence
+  char bookName[64] = {};        // bookname= display title, if present
 };
 
 void readIfoLine(IfoFacts& facts, std::string_view line, bool& hasFixedTypes) {
@@ -82,45 +84,61 @@ void readIfoLine(IfoFacts& facts, std::string_view line, bool& hasFixedTypes) {
   if (eq == std::string_view::npos) return;
   const auto key = line.substr(0, eq);
   const auto value = line.substr(eq + 1);
+  if (key == "bookname" && !value.empty()) {
+    std::string_view trimmed = value;
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.remove_prefix(1);
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.remove_suffix(1);
+    const size_t n = static_cast<size_t>(
+        utf8SafeTruncateBuffer(trimmed.data(), static_cast<int>(std::min(trimmed.size(), sizeof(facts.bookName) - 1))));
+    memcpy(facts.bookName, trimmed.data(), n);
+    facts.bookName[n] = '\0';
+    return;
+  }
   if (key == "idxoffsetbits") {
-    char number[64];
-    const size_t count = std::min(value.size(), sizeof(number) - 1);
-    memcpy(number, value.data(), count);
-    number[count] = '\0';
-    if (strtol(number, nullptr, 10) == 64) facts.offsets64 = true;
+    std::string_view digits = value;
+    while (!digits.empty() && (digits.front() == ' ' || digits.front() == '\t')) digits.remove_prefix(1);
+    long parsed = 0;
+    for (const char c : digits) {
+      if (c < '0' || c > '9') break;
+      parsed = parsed * 10 + (c - '0');
+      if (parsed > 64) break;
+    }
+    if (parsed == 64) facts.offsets64 = true;
   }
   if (key != "sametypesequence" || value.empty()) return;
   hasFixedTypes = true;
   facts.htmlDefinitions = value == "h" || value == "x";
 }
 
-IfoFacts readIfoFacts(const std::string& ifoPath) {
-  IfoFacts facts;
+void readIfoFacts(const std::string& ifoPath, IfoFacts& facts) {
+  facts = IfoFacts{};
   HalFile ifo;
-  if (!Storage.openFileForRead("DICT", ifoPath, ifo)) return facts;
+  if (!Storage.openFileForRead("DICT", ifoPath, ifo)) return;
   size_t remaining = ifo.fileSize();
-  if (remaining == 0) return facts;
-  char chunk[128];
-  char line[64];
+  if (remaining == 0) return;
+  char chunk[96];
+  char line[96];
   size_t lineLength = 0;
   bool hasFixedTypes = false;
   while (remaining > 0) {
     const size_t count = std::min(remaining, sizeof(chunk));
-    if (ifo.read(chunk, count) != static_cast<int>(count)) return {};
+    if (ifo.read(chunk, count) != static_cast<int>(count)) {
+      facts = IfoFacts{};
+      return;
+    }
     remaining -= count;
     for (size_t i = 0; i < count; ++i) {
       if (chunk[i] == '\n') {
         readIfoLine(facts, std::string_view(line, lineLength), hasFixedTypes);
         lineLength = 0;
       } else if (lineLength < sizeof(line)) {
-        // Metadata keys and type values fit; discard the rest of long descriptions.
+        // Metadata keys, bookname, and type values fit; discard the rest of long descriptions.
         line[lineLength++] = chunk[i];
       }
     }
   }
   readIfoLine(facts, std::string_view(line, lineLength), hasFixedTypes);
   facts.inlineTypes = !hasFixedTypes;
-  return facts;
 }
 
 bool readInlineField(std::string_view& input, char& type, std::string_view& field, bool truncated) {
@@ -240,8 +258,11 @@ bool DictEntryList::appendUnique(const char* headword, const DictLocation& locat
   return true;
 }
 
-bool Dictionary::open(const char* folderName) {
+bool Dictionary::open(const char* folderName, const char* language) {
   basePath.clear();
+  openedFolderName.clear();
+  bookName.clear();
+  bookLanguage = language ? language : "";
   hasSyn = false;
   htmlDefinitions = false;
   std::string resolved;
@@ -259,7 +280,8 @@ bool Dictionary::open(const char* folderName) {
     LOG_ERR("DICT", "%s has no .dict or .dict.dz", resolved.c_str());
     return false;
   }
-  const IfoFacts ifo = readIfoFacts(resolved + ".ifo");
+  IfoFacts ifo;
+  readIfoFacts(resolved + ".ifo", ifo);
   if (ifo.offsets64) {
     LOG_ERR("DICT", "%s uses 64-bit index offsets (unsupported)", resolved.c_str());
     return false;
@@ -274,17 +296,23 @@ bool Dictionary::open(const char* folderName) {
   inlineTypes = ifo.inlineTypes;
   htmlDefinitions = ifo.htmlDefinitions || inlineTypes;
 
-  // The entry list holds every definition a word maps to. It is allocated once
-  // here and reused by every lookup, so a lookup never grows a container on the
-  // heap. A failure is reported instead of aborting: the lookup would abort
-  // later on the same starved heap.
-  entryList = makeUniqueNoThrow<DictEntryList>();
+  // Reuse the entry list across open() calls when probing multiple dictionaries
+  // so multi-dict switching never churns or duplicates the 128-slot buffer.
   if (!entryList) {
-    LOG_ERR("DICT", "Out of memory for the %u byte entry list", static_cast<unsigned>(sizeof(DictEntryList)));
-    return false;
+    entryList = makeUniqueNoThrow<DictEntryList>();
+    if (!entryList) {
+      LOG_ERR("DICT", "Out of memory for the %u byte entry list", static_cast<unsigned>(sizeof(DictEntryList)));
+      return false;
+    }
+  } else {
+    entryList->clear();
   }
 
   basePath = std::move(resolved);
+  openedFolderName = folderName ? folderName : "";
+  // Preserve <lang>/ folder prefix when .ifo has no bookname= so two
+  // language subfolders sharing a leaf name do not collide in AnkiVocabStore.
+  bookName = ifo.bookName[0] != '\0' ? std::string(ifo.bookName) : openedFolderName;
   return true;
 }
 
@@ -831,34 +859,10 @@ std::string Dictionary::cleanWord(const char* word) {
   return result;
 }
 
-void Dictionary::stemVariants(const std::string& word, std::vector<std::string>& out) {
-  out.clear();
-  out.reserve(6);
-  const size_t n = word.size();
-  const auto add = [&out](std::string v) {
-    if (std::find(out.begin(), out.end(), v) == out.end()) out.push_back(std::move(v));
-  };
-  // endsWith requires a non-empty remainder so variants never come out empty.
-  const auto endsWith = [&word, n](const char* suffix) {
-    const size_t len = strlen(suffix);
-    return n > len && word.compare(n - len, len, suffix) == 0;
-  };
-
-  if (endsWith("'s")) add(word.substr(0, n - 2));
-  if (endsWith("\xE2\x80\x99s")) add(word.substr(0, n - 4));  // U+2019 apostrophe
-  if (endsWith("ies")) add(word.substr(0, n - 3) + "y");      // stories -> story
-  if (endsWith("es")) add(word.substr(0, n - 2));             // boxes -> box
-  if (endsWith("s")) add(word.substr(0, n - 1));              // dogs -> dog
-  if (endsWith("ed")) {
-    add(word.substr(0, n - 2));                                            // walked -> walk
-    add(word.substr(0, n - 1));                                            // loved -> love
-    if (n >= 4 && word[n - 3] == word[n - 4]) add(word.substr(0, n - 3));  // stopped -> stop
-  }
-  if (endsWith("ing")) {
-    add(word.substr(0, n - 3));                                            // walking -> walk
-    add(word.substr(0, n - 3) + "e");                                      // making -> make
-    if (n >= 5 && word[n - 4] == word[n - 5]) add(word.substr(0, n - 4));  // running -> run
-  }
+void Dictionary::stemVariants(const std::string& word, std::vector<std::string>& out, const char* bookLanguage,
+                              const char* dictFolder) {
+  const auto lang = InflectionRules::resolveLanguage(bookLanguage, dictFolder, word);
+  InflectionRules::variants(lang, word, out);
 }
 
 std::string Dictionary::lowerCased(const std::string& word) {
@@ -869,19 +873,24 @@ std::string Dictionary::lowerCased(const std::string& word) {
   return out;
 }
 
-bool Dictionary::lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
-                        LookupResult* outResult) {
+bool Dictionary::findEntries(const char* word, std::string& matchedHeadwordOut, bool& fromSynonymsOut,
+                             LookupResult* outResult) {
   const auto setResult = [outResult](LookupResult r) {
     if (outResult) *outResult = r;
   };
   setResult(LookupResult::NotFound);
-  // cleanWord, its lowercase copy and three stem variants can retain six
+  fromSynonymsOut = false;
+
+  // cleanWord, its lowercase copy and stem variants can retain several
   // input-sized buffers, including growth of a concatenated variant. Keep the
-  // viewer intact on OOM.
+  // viewer intact on OOM (variants are capped at 128 B for non-English, and
+  // Korean reserves up to MAX_KOREAN_VARIANTS pointers).
   const size_t wordBytes = word ? strlen(word) + 1 : 1;
-  const size_t workingBytes = 6 * wordBytes + 7 * sizeof(std::string) + DEFINITION_HEAP_HEADROOM_BYTES;
+  const size_t variantSlots = std::max(InflectionRules::MAX_VARIANTS, InflectionRules::MAX_KOREAN_VARIANTS);
+  const size_t workingBytes = 6 * wordBytes + variantSlots * sizeof(std::string) + DEFINITION_HEAP_HEADROOM_BYTES;
+  const size_t minBlock = std::max(2 * wordBytes, variantSlots * sizeof(std::string));
   const auto heap = HalMemory::getDefaultHeap();
-  if (heap.freeBytes < workingBytes || heap.largestBlockBytes < 2 * wordBytes) {
+  if (heap.freeBytes < workingBytes || heap.largestBlockBytes < minBlock) {
     LOG_ERR("DICT", "Low heap for lookup (%u byte working set)", static_cast<unsigned>(workingBytes));
     setResult(LookupResult::LowMemory);
     return false;
@@ -903,7 +912,6 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
   // at several headwords. All of them are shown, one label per entry.
   DictEntryList& group = *entryList;
   group.clear();
-  bool groupFromSynonyms = false;
   bool searchFailed = false;
   {
     LookupSession session;
@@ -920,7 +928,7 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
     if (!group.empty() && !group.lowMemory()) matchedHeadwordOut = group.front().headword.get();
 
     // Dictionary-authored synonyms (alternate spellings, irregular forms) take
-    // precedence over the English-only stemmer, and are language-agnostic.
+    // precedence over inflection rules and are language-agnostic.
     if (group.empty() && !group.lowMemory() && hasSyn) {
       bool synonymReadError = false;
       locateSynonyms(session, cleaned.c_str(), group, &synonymReadError);
@@ -928,16 +936,18 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
       // A synonym maps to other headwords, so the title bar shows the word the
       // reader looked up; the headword of each entry labels its definition.
       if (!group.empty() && !group.lowMemory()) {
-        groupFromSynonyms = true;
+        fromSynonymsOut = true;
         matchedHeadwordOut = cleaned;
       }
     }
 
     // The index compare folds ASCII only, so a capitalized Greek, Cyrillic or
     // accented Latin word (the first word of a sentence) is retried in lowercase.
+    std::string stemBase = cleaned;
     if (group.empty() && !group.lowMemory()) {
       const std::string lowered = lowerCased(cleaned);
       if (lowered != cleaned) {
+        stemBase = lowered;
         bool loweredReadError = false;
         locateAll(session, lowered.c_str(), group, &loweredReadError);
         searchFailed = searchFailed || loweredReadError;
@@ -948,7 +958,7 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
           locateSynonyms(session, lowered.c_str(), group, &synonymReadError);
           searchFailed = searchFailed || synonymReadError;
           if (!group.empty() && !group.lowMemory()) {
-            groupFromSynonyms = true;
+            fromSynonymsOut = true;
             matchedHeadwordOut = lowered;
           }
         }
@@ -957,7 +967,7 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
 
     if (group.empty() && !group.lowMemory()) {
       std::vector<std::string> variants;
-      stemVariants(cleaned, variants);
+      stemVariants(stemBase, variants, bookLanguage.c_str(), openedFolderName.c_str());
       for (const auto& variant : variants) {
         bool variantReadError = false;
         locateAll(session, variant.c_str(), group, &variantReadError);
@@ -976,11 +986,29 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
   }
   if (group.empty()) {
     // A search that never reached a verdict (couldn't open or seek .idx) is a
-    // read failure, not a miss — reporting "Not found" is the bug this PR exists
-    // for. Otherwise the word is genuinely not in the dictionary.
+    // read failure, not a miss. Otherwise the word is genuinely not in the dictionary.
     if (searchFailed) setResult(LookupResult::ReadError);
     return false;
   }
+  setResult(LookupResult::Found);
+  return true;
+}
+
+bool Dictionary::probe(const char* word, std::string& matchedHeadwordOut, LookupResult* outResult) {
+  bool fromSynonyms = false;
+  return findEntries(word, matchedHeadwordOut, fromSynonyms, outResult);
+}
+
+bool Dictionary::lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
+                        LookupResult* outResult) {
+  const auto setResult = [outResult](LookupResult r) {
+    if (outResult) *outResult = r;
+  };
+  bool groupFromSynonyms = false;
+  if (!findEntries(word, matchedHeadwordOut, groupFromSynonyms, outResult)) {
+    return false;
+  }
+  DictEntryList& group = *entryList;
 
   // Found in the index — propagate the precise failure reason from readDefinition
   // (decompression / low memory / read error) so the caller can name it.

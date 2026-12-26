@@ -20,6 +20,7 @@
 #include "ClearCacheActivity.h"
 #include "ClockSettingsActivity.h"
 #include "CrossPointSettings.h"
+#include "DictionarySettingsActivity.h"
 #include "FontDownloadActivity.h"
 #include "HomeButtonSettingsActivity.h"
 #include "KOReaderSettingsActivity.h"
@@ -112,10 +113,12 @@ void SettingsActivity::rebuildSettings() {
 
   // Rescan /dictionaries on every rebuild to pick up dictionaries copied to the
   // SD card since the last visit. Only the Reader section shows the row.
-  std::vector<DictionaryEntry> dictionaries;
-  if (section == SettingsSection::Reader) DictionaryRegistry::discover(dictionaries);
+  bool hasDictionaries = false;
+  if (section == SettingsSection::Reader) {
+    hasDictionaries = DictionaryRegistry::hasAnyDictionary();
+  }
 
-  auto all = getSettingsList(&sdFontSystem.registry(), &dictionaries);
+  auto all = getSettingsList(&sdFontSystem.registry(), hasDictionaries);
 
   const auto include = [this](const SettingInfo& setting) {
     return sectionFor(setting) == section && showOnDevice(setting) &&
@@ -134,6 +137,9 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::General, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts);
   addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
   addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
+  if (section == SettingsSection::Reader && hasDictionaries) {
+    addAction(SettingsSection::Reader, StrId::STR_DICTIONARIES, SettingAction::Dictionaries);
+  }
   if (section == SettingsSection::Controls) {
     // Remapping assigns four roles to four distinct physical front keys.
     const bool canRemapFront = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys();
@@ -587,6 +593,16 @@ void SettingsActivity::toggleSelectedSetting() {
           startActivityForResult(std::move(activity), nullptr);
         } else {
           LOG_ERR("SETTINGS", "OOM: KeyboardLayoutsActivity");
+        }
+        break;
+      case SettingAction::Dictionaries:
+        if (auto activity = makeUniqueNoThrow<DictionarySettingsActivity>(renderer, mappedInput)) {
+          startActivityForResult(std::move(activity), [this](const ActivityResult&) {
+            rebuildSettings();
+            requestUpdate();
+          });
+        } else {
+          LOG_ERR("SETTINGS", "OOM: DictionarySettingsActivity");
         }
         break;
       case SettingAction::About:

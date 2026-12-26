@@ -155,6 +155,10 @@ class CrossPointWebServer {
   void handlePostWifiNetwork();
   void handleDeleteWifiNetwork();
 
+  // Dictionary order & enable/disable handlers
+  void handleGetDictionaries() const;
+  void handlePostDictionaries();
+
   // Missing or malformed JSON sends a 400 response and returns false. The settings
   // page shows the reply to the user, so its routes ask for text.
   enum class ErrorFormat : uint8_t { Json, Text };

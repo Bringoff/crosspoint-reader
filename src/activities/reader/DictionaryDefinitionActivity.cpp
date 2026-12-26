@@ -8,6 +8,10 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>
+#ifdef ARDUINO
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -20,8 +24,10 @@
 #include "ReaderUtils.h"
 #include "components/HeaderBackTapTarget.h"
 #include "components/UITheme.h"
+#include "fontIds.h"
 #include "util/DictHtmlPages.h"
 #include "util/HtmlToPlainText.h"
+#include "util/TaskWatchdog.h"
 
 namespace {
 
@@ -30,6 +36,7 @@ namespace {
 constexpr size_t MAX_LINE_BYTES = 191;
 constexpr size_t HEAP_HEADROOM = 8 * 1024;
 constexpr unsigned long MESSAGE_DURATION_MS = 1500;
+constexpr unsigned long DICT_HOLD_MS = 500;
 constexpr size_t SELECTION_PAGE_WINDOW = 3;
 // ASCII tokens need separators; Han/Kana tokens take at least three bytes.
 constexpr size_t MAX_PLAIN_WORDS = (MAX_LINE_BYTES + 1) / 2;
@@ -130,6 +137,24 @@ bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, std::str
   return lookup != nullptr;
 }
 
+// cppcheck-suppress constParameterReference
+bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, std::string&& query,
+                                                std::vector<DictHit>&& catalog, std::vector<DictHit>&& hits,
+                                                const size_t activeHitIndex, VocabularyContext&& vocabulary) {
+  if (!enableLookup(dictionary, std::move(query))) return false;
+  lookup->catalog = std::move(catalog);
+  lookup->hits = std::move(hits);
+  lookup->currentHit = activeHitIndex < lookup->hits.size() ? activeHitIndex : 0;
+  lookup->vocabulary = std::move(vocabulary);
+  return true;
+}
+
+const char* DictionaryDefinitionActivity::activeDictionaryName() const {
+  if (!lookup) return "";
+  if (lookup->currentHit < lookup->hits.size()) return lookup->hits[lookup->currentHit].displayName.c_str();
+  return lookup->dictionary.displayName().c_str();
+}
+
 void DictionaryDefinitionActivity::onEnter() {
   Activity::onEnter();
   initialLayoutFailed = !prepareDefinition(content);
@@ -159,23 +184,13 @@ void DictionaryDefinitionActivity::onExit() {
 
 DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto orientation = renderer.getOrientation();
-  const bool isLandscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
-                           orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-  const bool isInverted = orientation == GfxRenderer::Orientation::PortraitInverted;
-  const int hintGutterWidth = isLandscape ? metrics.sideButtonHintsWidth : 0;
-  int top, right, bottom, left;
-  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
-  const int contentLeft =
-      std::max(left, orientation == GfxRenderer::Orientation::LandscapeClockwise ? hintGutterWidth : 0);
-  const int contentRight =
-      std::max(right, orientation == GfxRenderer::Orientation::LandscapeCounterClockwise ? hintGutterWidth : 0);
-  const int x = contentLeft + metrics.contentSidePadding;
-  const int y = std::max(top, isInverted ? metrics.buttonHintsHeight : 0) + metrics.topPadding + metrics.headerHeight +
-                metrics.verticalSpacing;
-  const int bottomArea = std::max(bottom, metrics.buttonHintsHeight) + metrics.verticalSpacing;
-  return {x, y, renderer.getScreenWidth() - contentLeft - contentRight - 2 * metrics.contentSidePadding,
-          renderer.getScreenHeight() - y - bottomArea};
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, /*hasFrontButtonHints=*/true,
+                                                             /*hasSideButtonHints=*/false);
+  const int x = safe.x + metrics.contentSidePadding;
+  const int dictBarReserve = lookup ? metrics.tabBarHeight : 0;
+  const int y = safe.y + metrics.topPadding + metrics.headerHeight + dictBarReserve + metrics.verticalSpacing;
+  const int bottomLimit = safe.y + safe.height - metrics.verticalSpacing;
+  return {x, y, safe.width - 2 * metrics.contentSidePadding, bottomLimit - y};
 }
 
 // Styled path: lay the HTML definition out through the EPUB chapter parser
@@ -378,9 +393,43 @@ void DictionaryDefinitionActivity::showMessage(const StrId nextMessage) {
   requestUpdate();
 }
 
+bool DictionaryDefinitionActivity::probeAllDictionaries(const char* word, std::vector<DictHit>& outHits,
+                                                        Dictionary::LookupResult& firstError) {
+  outHits.clear();
+  firstError = Dictionary::LookupResult::NotFound;
+  if (!lookup || lookup->catalog.empty()) return false;
+
+  std::string probedHeadword;
+  const char* lang = lookup->vocabulary.language.c_str();
+  for (const auto& entry : lookup->catalog) {
+#ifdef ARDUINO
+    resetTaskWatchdogIfSubscribed();
+    vTaskDelay(1);
+#endif
+    if (!lookup->dictionary.open(entry.folderName.c_str(), lang)) continue;
+    if (lookup->dictionary.needsIndex()) continue;
+    Dictionary::LookupResult res = Dictionary::LookupResult::NotFound;
+    if (lookup->dictionary.probe(word, probedHeadword, &res)) {
+      outHits.push_back(entry);
+    } else if (res != Dictionary::LookupResult::NotFound && firstError == Dictionary::LookupResult::NotFound) {
+      firstError = res;
+    }
+  }
+  return !outHits.empty();
+}
+
 bool DictionaryDefinitionActivity::restoreCurrentDefinition(const bool styled) {
   const int page = content.currentPage;
   auto result = Dictionary::LookupResult::Found;
+  if (lookup->currentHit < lookup->hits.size()) {
+    const auto& folder = lookup->hits[lookup->currentHit].folderName;
+    if (lookup->dictionary.folderName() != folder &&
+        !lookup->dictionary.open(folder.c_str(), lookup->vocabulary.language.c_str())) {
+      finish();
+      return false;
+    }
+    htmlDefinition = lookup->dictionary.definitionsAreHtml();
+  }
   if (!lookup->dictionary.lookup(lookup->query.c_str(), content.text, content.headword, &result) ||
       !prepareDefinition(content, !styled) || styled != !content.pages.empty() || page >= content.totalPages) {
     LOG_ERR("DICT", "Cannot recover current definition after failed lookup");
@@ -388,6 +437,61 @@ bool DictionaryDefinitionActivity::restoreCurrentDefinition(const bool styled) {
     return false;
   }
   content.currentPage = page;
+  return true;
+}
+
+bool DictionaryDefinitionActivity::switchDictionary(const int delta, const bool atLastPage) {
+  if (!lookup || lookup->hits.size() <= 1) return false;
+  const int target = static_cast<int>(lookup->currentHit) + delta;
+  if (target < 0 || target >= static_cast<int>(lookup->hits.size())) return false;
+
+  RenderLock lock;
+  messageVisible = false;
+  const bool prevStyled = !content.pages.empty();
+  const bool prevHtml = htmlDefinition;
+  // Release current definition payload before opening and inflating the next
+  // dictionary so two definitions never coexist in RAM.
+  content.releasePayload();
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+
+  const auto& nextHit = lookup->hits[static_cast<size_t>(target)];
+  Definition next;
+  auto result = Dictionary::LookupResult::ReadError;
+  const bool opened = lookup->dictionary.open(nextHit.folderName.c_str(), lookup->vocabulary.language.c_str());
+  bool ok = false;
+  if (opened) {
+    htmlDefinition = lookup->dictionary.definitionsAreHtml();
+    ok = lookup->dictionary.lookup(lookup->query.c_str(), next.text, next.headword, &result) && prepareDefinition(next);
+  }
+  if (!ok) {
+    next.releasePayload();
+    std::string{}.swap(next.headword);
+    if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+    htmlDefinition = prevHtml;
+    if (restoreCurrentDefinition(prevStyled)) {
+      switch (result) {
+        case Dictionary::LookupResult::LowMemory:
+          showMessage(StrId::STR_DICT_LOW_MEMORY);
+          break;
+        case Dictionary::LookupResult::Decompress:
+          showMessage(StrId::STR_DICT_DECOMPRESS_ERROR);
+          break;
+        case Dictionary::LookupResult::NotFound:
+          showMessage(StrId::STR_DICT_NOT_FOUND);
+          break;
+        case Dictionary::LookupResult::Found:
+        case Dictionary::LookupResult::ReadError:
+          showMessage(StrId::STR_DICT_READ_FAILED);
+          break;
+      }
+    }
+    return false;
+  }
+
+  lookup->currentHit = static_cast<size_t>(target);
+  next.currentPage = atLastPage ? std::max(0, next.totalPages - 1) : 0;
+  content = std::move(next);
+  requestUpdate();
   return true;
 }
 
@@ -401,6 +505,7 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   RenderLock lock;
   messageVisible = false;
   const bool styled = !content.pages.empty();
+  const bool prevHtml = htmlDefinition;
   // Keep only navigation metadata while inflating and laying out another entry.
   content.releasePayload();
   if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
@@ -412,12 +517,43 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   Definition next;
   auto result = Dictionary::LookupResult::Found;
   const char* word = back ? lookup->history[lookup->depth - 1].query.c_str() : lookup->pendingWord.c_str();
-  const bool found = lookup->dictionary.lookup(word, next.text, next.headword, &result);
-  const auto recover = [this, back, styled, &next](const StrId error) {
+
+  std::vector<DictHit> nextHits;
+  size_t nextHitIndex = 0;
+  bool found = false;
+  if (!lookup->catalog.empty()) {
+    Dictionary::LookupResult probeErr = Dictionary::LookupResult::NotFound;
+    if (probeAllDictionaries(word, nextHits, probeErr)) {
+      if (back) {
+        const std::string& wantedFolder = lookup->history[lookup->depth - 1].dictFolder;
+        for (size_t i = 0; i < nextHits.size(); ++i) {
+          if (nextHits[i].folderName == wantedFolder) {
+            nextHitIndex = i;
+            break;
+          }
+        }
+      }
+      const auto& folder = nextHits[nextHitIndex].folderName;
+      if (lookup->dictionary.folderName() == folder ||
+          lookup->dictionary.open(folder.c_str(), lookup->vocabulary.language.c_str())) {
+        htmlDefinition = lookup->dictionary.definitionsAreHtml();
+        found = lookup->dictionary.lookup(word, next.text, next.headword, &result);
+      } else {
+        result = Dictionary::LookupResult::ReadError;
+      }
+    } else {
+      result = probeErr;
+    }
+  } else {
+    found = lookup->dictionary.lookup(word, next.text, next.headword, &result);
+  }
+
+  const auto recover = [this, back, styled, prevHtml, &next](const StrId error) {
     lookup->pendingWord.clear();
     next.releasePayload();
     std::string{}.swap(next.headword);
     if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+    htmlDefinition = prevHtml;
     if (back) {
       LOG_ERR("DICT", "Cannot restore previous definition; leaving lookup");
       finish();
@@ -463,11 +599,17 @@ void DictionaryDefinitionActivity::navigateDefinition(const bool back) {
   } else {
     auto& previous = lookup->history[lookup->depth++];
     previous.query = std::move(lookup->query);
+    previous.dictFolder =
+        lookup->currentHit < lookup->hits.size() ? lookup->hits[lookup->currentHit].folderName : std::string();
     lookup->query = std::move(lookup->pendingWord);
     previous.page = content.currentPage;
     previous.selectionPage = content.selectionPage;
     previous.selection = content.selection;
     previous.styled = styled;
+  }
+  if (!lookup->catalog.empty()) {
+    lookup->hits = std::move(nextHits);
+    lookup->currentHit = nextHitIndex;
   }
   lookup->pendingWord.clear();
   content = std::move(next);
@@ -589,6 +731,33 @@ void DictionaryDefinitionActivity::startSelection(const int x, const int y) {
   });
 }
 
+bool DictionaryDefinitionActivity::stepPageOrDictionary(const int delta) {
+  auto currentPage = std::atomic_ref(content.currentPage);
+  const int page = currentPage.load();
+  if (delta > 0) {
+    if (page + 1 < content.totalPages) {
+      currentPage++;
+      content.selection.valid = false;
+      requestUpdate();
+      return true;
+    }
+    if (hasMultipleDictionaries()) {
+      return switchDictionary(+1, false);
+    }
+  } else if (delta < 0) {
+    if (page > 0) {
+      currentPage--;
+      content.selection.valid = false;
+      requestUpdate();
+      return true;
+    }
+    if (hasMultipleDictionaries()) {
+      return switchDictionary(-1, true);
+    }
+  }
+  return false;
+}
+
 void DictionaryDefinitionActivity::loop() {
   if (initialLayoutFailed) {
     if (millis() - messageTime >= MESSAGE_DURATION_MS) finish();
@@ -626,9 +795,64 @@ void DictionaryDefinitionActivity::loop() {
     startSelection(sx, sy);
     return;
   }
+  if (lookup && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, DICT_HOLD_MS)) {
+    startSelection();
+    return;
+  }
   if (lookup && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     startSelection();
     return;
+  }
+
+  // Dictionary bar touch controls work regardless of reader tap settings.
+  // Any tap inside the dictionary bar is consumed so taps on the label or
+  // inactive arrows never fall through to page turns below.
+  if (lookup && mappedInput.hasTouch()) {
+    int tx = 0;
+    int ty = 0;
+    if (mappedInput.wasScreenTapped(tx, ty)) {
+      TouchRect barRect;
+      TouchRect prevRect;
+      TouchRect nextRect;
+      {
+        RenderLock lock;
+        barRect = dictBarRect;
+        prevRect = prevDictRect;
+        nextRect = nextDictRect;
+      }
+      if (barRect.contains(tx, ty)) {
+        if (prevRect.contains(tx, ty)) {
+          if (switchDictionary(-1, false)) haptic_feedback::touchAction();
+        } else if (nextRect.contains(tx, ty)) {
+          if (switchDictionary(+1, false)) haptic_feedback::touchAction();
+        }
+        return;
+      }
+    }
+
+    if (SETTINGS.touchReaderControls) {
+      const auto swipe = mappedInput.wasSwipe();
+      const bool allowNextSwipe = ReaderUtils::gestureAllowsSwipe(SETTINGS.pageTurnGesture);
+      const bool allowPrevSwipe = ReaderUtils::gestureAllowsSwipe(SETTINGS.previousPageGesture);
+      if (swipe == MappedInputManager::SwipeDir::Left && allowNextSwipe) {
+        const bool moved = hasMultipleDictionaries() ? switchDictionary(+1, false) : stepPageOrDictionary(+1);
+        if (moved) haptic_feedback::touchAction();
+        return;
+      }
+      if (swipe == MappedInputManager::SwipeDir::Right && allowPrevSwipe) {
+        const bool moved = hasMultipleDictionaries() ? switchDictionary(-1, false) : stepPageOrDictionary(-1);
+        if (moved) haptic_feedback::touchAction();
+        return;
+      }
+      if (swipe == MappedInputManager::SwipeDir::Up && (allowNextSwipe || allowPrevSwipe)) {
+        if (stepPageOrDictionary(+1)) haptic_feedback::touchAction();
+        return;
+      }
+      if (swipe == MappedInputManager::SwipeDir::Down && (allowNextSwipe || allowPrevSwipe)) {
+        if (stepPageOrDictionary(-1)) haptic_feedback::touchAction();
+        return;
+      }
+    }
   }
 
   // Page navigation must keep polling input while the render task refreshes the display.
@@ -636,21 +860,47 @@ void DictionaryDefinitionActivity::loop() {
   // Definitions have no reader menu, so center taps remain page turns.
   const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput, false, /*reserveReaderMenuTap=*/false);
   if (touch.prev || touch.next) {
-    const bool canTurn = touch.prev ? currentPage > 0 : currentPage + 1 < totalPages;
+    const int delta = touch.next ? +1 : -1;
+    const bool canTurn = touch.prev ? (currentPage > 0 || (hasMultipleDictionaries() && lookup->currentHit > 0))
+                                    : (currentPage + 1 < totalPages ||
+                                       (hasMultipleDictionaries() && lookup->currentHit + 1 < lookup->hits.size()));
     if (canTurn) {
       haptic_feedback::touchAction();
-      if (touch.prev)
-        currentPage--;
-      else
-        currentPage++;
-      content.selection.valid = false;
-      requestUpdate();
+      stepPageOrDictionary(delta);
     }
     return;
   }
 
   // Page buttons follow the side-button layout; front buttons use the reader's orientation mapping.
   const auto frontButtons = ReaderUtils::getFrontPageTurnButtons(mappedInput);
+  if (hasMultipleDictionaries()) {
+    const bool skipNext = mappedInput.wasLongPressed(MappedInputManager::Button::PageForward, DICT_HOLD_MS) ||
+                          mappedInput.wasLongPressed(frontButtons.next, DICT_HOLD_MS);
+    if (skipNext) {
+      switchDictionary(+1, false);
+      return;
+    }
+    const bool skipPrev = mappedInput.wasLongPressed(MappedInputManager::Button::PageBack, DICT_HOLD_MS) ||
+                          mappedInput.wasLongPressed(frontButtons.previous, DICT_HOLD_MS);
+    if (skipPrev) {
+      switchDictionary(-1, false);
+      return;
+    }
+    const bool stepNext =
+        mappedInput.wasReleased(MappedInputManager::Button::PageForward) || mappedInput.wasReleased(frontButtons.next);
+    if (stepNext) {
+      stepPageOrDictionary(+1);
+      return;
+    }
+    const bool stepPrev =
+        mappedInput.wasReleased(MappedInputManager::Button::PageBack) || mappedInput.wasReleased(frontButtons.previous);
+    if (stepPrev) {
+      stepPageOrDictionary(-1);
+      return;
+    }
+    return;
+  }
+
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::PageForward, frontButtons.next},
                                        [this, &currentPage] {
                                          if (currentPage + 1 < content.totalPages) {
@@ -699,27 +949,76 @@ void DictionaryDefinitionActivity::drawBody(const int fontId, const int x, const
   }
 }
 
+void DictionaryDefinitionActivity::drawDictionaryBar(const int x, const int y, const int width, const int height) {
+  dictBarRect.clear();
+  prevDictRect.clear();
+  nextDictRect.clear();
+  if (!lookup || width <= 0 || height <= 0) return;
+
+  dictBarRect = {x, y, width, height};
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int pad = metrics.contentSidePadding;
+  const int innerX = x + pad;
+  const int innerRight = x + width - pad;
+  const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int textY = y + std::max(0, (height - lineH) / 2);
+
+  // Dictionary switcher: "< 1/3 - DictName >" (or plain "DictName").
+  const bool multi = lookup->hits.size() > 1;
+  const int arrowSlot = multi ? 32 : 0;
+  const int labelLeft = innerX + arrowSlot;
+  const int labelRight = innerRight - arrowSlot;
+  const int maxLabelW = std::max(0, labelRight - labelLeft);
+
+  if (multi) {
+    const bool hasPrev = lookup->currentHit > 0;
+    const bool hasNext = lookup->currentHit + 1 < lookup->hits.size();
+    if (hasPrev) {
+      renderer.drawText(SMALL_FONT_ID, innerX + 6, textY, "<", true);
+      prevDictRect = {x, y, pad + arrowSlot + 8, height};
+    }
+    if (hasNext) {
+      renderer.drawText(SMALL_FONT_ID, innerRight - arrowSlot + 10, textY, ">", true);
+      nextDictRect = {innerRight - arrowSlot - 4, y, arrowSlot + pad + 4, height};
+    }
+  }
+
+  char dictLabel[96];
+  const char* dictName = activeDictionaryName();
+  if (multi) {
+    snprintf(dictLabel, sizeof(dictLabel), "%u/%u - %s", static_cast<unsigned>(lookup->currentHit + 1),
+             static_cast<unsigned>(lookup->hits.size()), dictName);
+  } else {
+    snprintf(dictLabel, sizeof(dictLabel), "%s", dictName);
+  }
+  if (maxLabelW > 0 && dictLabel[0] != '\0') {
+    const auto truncated = renderer.truncatedText(SMALL_FONT_ID, dictLabel, maxLabelW, EpdFontFamily::REGULAR);
+    renderer.drawText(SMALL_FONT_ID, labelLeft, textY, truncated.c_str(), true);
+  }
+
+  renderer.drawLine(x, y + height - 1, x + width, y + height - 1, true);
+}
+
 void DictionaryDefinitionActivity::render(RenderLock&&) {
   const int currentPage = std::atomic_ref(content.currentPage).load();
   const int totalPages = content.totalPages;
   renderer.clearScreen();
 
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto orientation = renderer.getOrientation();
-  const bool isLandscapeCw = orientation == GfxRenderer::Orientation::LandscapeClockwise;
-  const bool isLandscapeCcw = orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-  const bool isInverted = orientation == GfxRenderer::Orientation::PortraitInverted;
-  const int hintGutterWidth = (isLandscapeCw || isLandscapeCcw) ? metrics.sideButtonHintsWidth : 0;
-  const int contentX = isLandscapeCw ? hintGutterWidth : 0;
-  const int contentWidth = renderer.getScreenWidth() - hintGutterWidth;
-  const int contentY = isInverted ? metrics.buttonHintsHeight : 0;
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, /*hasFrontButtonHints=*/true,
+                                                             /*hasSideButtonHints=*/false);
+  const Rect headerRect = UITheme::getInstance().getHeaderRect(renderer, /*hasFrontButtonHints=*/true,
+                                                               /*hasSideButtonHints=*/false);
 
   char counter[16] = {};
   if (totalPages > 1) {
     snprintf(counter, sizeof(counter), "%d/%d", currentPage + 1, totalPages);
   }
-  GUI.drawHeader(renderer, Rect{contentX, contentY + metrics.topPadding, contentWidth, metrics.headerHeight},
-                 content.headword.c_str(), counter[0] ? counter : nullptr);
+  GUI.drawHeader(renderer, headerRect, content.headword.c_str(), counter[0] ? counter : nullptr);
+
+  if (lookup) {
+    drawDictionaryBar(safe.x, safe.y + metrics.topPadding + metrics.headerHeight, safe.width, metrics.tabBarHeight);
+  }
 
   // Body: two-pass draw inside a prewarm scope (same pattern as the reader's
   // renderContents) so SD-card font glyphs load from SD in one batch instead
@@ -732,8 +1031,11 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   scope.endScanAndPrewarm();
   drawBody(fontId, body.x, body.y, currentPage);
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), lookup ? tr(STR_LOOKUP) : "", (currentPage > 0 ? "<" : ""),
-                                            (currentPage + 1 < totalPages ? ">" : ""));
+  const bool hasPrev = currentPage > 0 || (hasMultipleDictionaries() && lookup->currentHit > 0);
+  const bool hasNext =
+      currentPage + 1 < totalPages || (hasMultipleDictionaries() && lookup->currentHit + 1 < lookup->hits.size());
+  const char* confirmLabel = lookup ? tr(STR_LOOKUP) : "";
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, (hasPrev ? "<" : ""), (hasNext ? ">" : ""));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (messageVisible) {
     GUI.drawPopup(renderer, I18N.get(message));

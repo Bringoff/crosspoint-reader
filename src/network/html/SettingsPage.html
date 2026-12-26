@@ -52,6 +52,7 @@
 
   <div id="wifi-container"></div>
   <div id="opds-container"></div>
+  <div id="dictionaries-container"></div>
 
   </main>
 <!--#include file="shared/Footer.html.inc" -->
@@ -696,6 +697,75 @@
     }
   }
 
+  // --- Dictionaries Management ---
+  let configuredDicts = [];
+
+  function renderDictionariesSection() {
+    const container = document.getElementById('dictionaries-container');
+    if (!container) return;
+    if (configuredDicts.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    let html = '<div class="card"><h2>Dictionaries</h2>';
+    configuredDicts.forEach(function(d, idx) {
+      html += '<div class="setting-row">' +
+        '<label class="setting-name" style="display:flex;align-items:center;gap:10px;cursor:pointer;">' +
+        '<input type="checkbox"' + (d.enabled ? ' checked' : '') + ' onchange="toggleDictEnabled(' + idx + ', this.checked)">' +
+        '<span>' + (idx + 1) + '. ' + escapeHtml(d.displayName || d.name) + '</span>' +
+        '</label>' +
+        '<span class="setting-control" style="display:flex;gap:6px;">' +
+        '<button class="btn-small" onclick="moveDict(' + idx + ', -1)"' + (idx === 0 ? ' disabled' : '') + ' aria-label="Move up">&#8593;</button>' +
+        '<button class="btn-small" onclick="moveDict(' + idx + ', 1)"' + (idx === configuredDicts.length - 1 ? ' disabled' : '') + ' aria-label="Move down">&#8595;</button>' +
+        '</span>' +
+        '</div>';
+    });
+    html += '<div class="item-actions" style="margin-top:12px;">' +
+      '<button class="btn-small btn-save-server" onclick="saveDictionaries()">Save Dictionaries</button>' +
+      '</div></div>';
+    container.innerHTML = html;
+  }
+
+  function toggleDictEnabled(idx, enabled) {
+    if (configuredDicts[idx]) configuredDicts[idx].enabled = !!enabled;
+  }
+
+  function moveDict(idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= configuredDicts.length) return;
+    const tmp = configuredDicts[idx];
+    configuredDicts[idx] = configuredDicts[target];
+    configuredDicts[target] = tmp;
+    renderDictionariesSection();
+  }
+
+  async function loadDictionaries() {
+    try {
+      const resp = await fetch('/api/dictionaries');
+      if (!resp.ok) return;
+      configuredDicts = await resp.json();
+      renderDictionariesSection();
+    } catch (e) {
+      console.warn('Dictionaries load error:', e);
+    }
+  }
+
+  async function saveDictionaries() {
+    try {
+      const payload = configuredDicts.map(function(d) { return {name: d.name, enabled: !!d.enabled}; });
+      const resp = await fetch('/api/dictionaries', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      showWebToast('Dictionaries saved!', false);
+      await loadDictionaries();
+    } catch (e) {
+      showWebToast('Error: ' + e.message, true);
+    }
+  }
+
   // Sequential, not concurrent: the device's web server handles one client
   // connection at a time, and simultaneous fetches on page load can
   // stall long enough inside a single response to trip the firmware watchdog.
@@ -704,6 +774,7 @@
     await loadSettings();
     await loadWifiNetworks();
     await loadOpdsServers();
+    await loadDictionaries();
   })();
 </script>
 </body>
